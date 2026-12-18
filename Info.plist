@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>PGMenu</string>
+<key>CFBundleExecutable</key><string>PGMenu</string>
+<key>CFBundleIdentifier</key><string>com.welcome23bask.pgmenu.demo</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>MinimumOSVersion</key><string>15.0</string>
+<key>UILaunchScreen</key><dict/>
+</dict></plist>
