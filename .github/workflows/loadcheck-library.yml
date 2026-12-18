@@ -1,0 +1,42 @@
+name: Build standalone load check dylib
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['LoadCheck/Inspector.swift', '.github/workflows/loadcheck-library.yml']
+permissions:
+  contents: read
+jobs:
+  library:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile standalone sample inspector
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cat > HostFactory.swift <<'SWIFT'
+          import SwiftUI
+          import UIKit
+          @objc(PGMenuLoadCheckFactory)
+          public final class PGMenuLoadCheckFactory: NSObject {
+              @MainActor @objc public static func makeViewController() -> UIViewController {
+                  UIHostingController(rootView: LoadCheckScreen())
+              }
+          }
+          SWIFT
+          xcrun --sdk iphoneos swiftc -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -target arm64-apple-ios15.0 -parse-as-library -emit-library -O \
+            -module-name PGMenu -Xlinker -install_name -Xlinker @rpath/PGMenu.dylib \
+            LoadCheck/Inspector.swift HostFactory.swift -o out/PGMenu.dylib
+          file out/PGMenu.dylib
+          xcrun lipo out/PGMenu.dylib -verify_arch arm64
+          xcrun otool -hv out/PGMenu.dylib | grep DYLIB
+          xcrun nm -gU out/PGMenu.dylib | grep 'OBJC_CLASS_.*PGMenuLoadCheckFactory'
+          test "$(find out -type f | wc -l | tr -d ' ')" = 1
+          shasum -a 256 out/PGMenu.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PGMenu-LoadCheck-library
+          path: out/PGMenu.dylib
+          if-no-files-found: error
