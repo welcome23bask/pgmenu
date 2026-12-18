@@ -11,13 +11,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release download clean -p '*.ipa' -D .
-      -   name: get dylib
+      - name: get dylib
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           RUN=$(gh run list --workflow=library.yml --status=success --limit=1 --json databaseId -q '.[0].databaseId')
           gh run download "$RUN" -n PGMenu-library -D .
-name: build insert_dylib
+      - name: build insert_dylib
         run: |
           git clone https://github.com/Tyilo/insert_dylib
           cd insert_dylib
