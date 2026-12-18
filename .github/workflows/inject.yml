@@ -1,0 +1,35 @@
+name: inject
+on: [workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  inject:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: get clean ipa
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download clean -p '*.ipa' -D .
+      - name: build insert_dylib
+        run: |
+          git clone https://github.com/Tyilo/insert_dylib
+          cd insert_dylib
+          xcodebuild -project insert_dylib.xcodeproj -scheme insert_dylib -configuration Release build CODE_SIGNING_ALLOWED=NO
+      - name: unpack and inject
+        run: |
+          mkdir work
+          cd work
+          unzip -q ../*.ipa
+          cd ..
+          APP=$(ls -d work/Payload/*.app)
+          BIN=$(basename "$APP" .app)
+          ./insert_dylib/insert_dylib/build/Release/insert_dylib --inplace \
+            @executable_path/Frameworks/PGMenu.dylib "$APP/$BIN"
+          cp PGMenu.dylib "$APP/Frameworks/"
+      - name: pack
+        run: cd work && zip -qry ../modded.ipa Payload
+      - name: publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create modded-${{ github.run_number }} --title modded-${{ github.run_number }} modded.ipa
