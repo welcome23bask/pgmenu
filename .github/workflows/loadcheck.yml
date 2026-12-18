@@ -1,0 +1,50 @@
+name: PGMenu standalone loading check
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['LoadCheck/**', '.github/workflows/loadcheck.yml']
+permissions:
+  contents: read
+jobs:
+  device:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package standalone phone app
+        run: |
+          bash LoadCheck/build.sh iphoneos build/loadcheck/Payload
+          cd build/loadcheck
+          zip -qr PGMenu-LoadCheck-unsigned.ipa Payload
+          unzip -t PGMenu-LoadCheck-unsigned.ipa
+          shasum -a 256 PGMenu-LoadCheck-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PGMenu-LoadCheck-unsigned
+          path: build/loadcheck/PGMenu-LoadCheck-unsigned.ipa
+          if-no-files-found: error
+  simulator:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash LoadCheck/build.sh iphonesimulator build/simulator
+      - name: Launch and verify alert
+        run: |
+          set -euo pipefail
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,v in sorted(d.items(), reverse=True) for x in v if "iPhone" in x["name"]))')"
+          xcrun simctl boot "$device" || true
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl status_bar "$device" override --time '9:41' --batteryState charged --batteryLevel 100
+          xcrun simctl install "$device" build/simulator/PGMenuLoadCheck.app
+          xcrun simctl launch "$device" com.welcome23bask.pgmenu.loadcheck
+          mkdir -p evidence
+          sleep 8
+          xcrun simctl io "$device" screenshot evidence/PGMenu-loaded.png
+          swift LoadCheck/VerifyScreenshot.swift evidence/PGMenu-loaded.png | tee evidence/verification.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: PGMenu-loadcheck-evidence
+          path: evidence/
+          if-no-files-found: warn
