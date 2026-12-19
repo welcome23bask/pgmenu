@@ -26,7 +26,6 @@ jobs:
       - name: metadata patch
         run: |
           META=$(find work -name global-metadata.dat | head -1)
-          echo "meta: $META"
           python3 - "$META" <<'EOF'
           import sys
           p = sys.argv[1]
@@ -39,9 +38,9 @@ jobs:
               if i < 0: break
               idxs.append(i)
               start = i + 1
-          print("found", len(idxs), "at", [hex(i) for i in idxs])
+          print("found", len(idxs))
           for i in idxs:
-              data = data[:i] + b"OK\x00" + data[i+3:]
+              data = data[:i] + b"_OK\x00" + data[i+4:]
           open(p, "wb").write(data)
           print("patched")
           EOF
