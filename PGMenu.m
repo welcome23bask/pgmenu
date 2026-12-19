@@ -1,11 +1,9 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
+#import <mach/mach.h>
+#import <libkern/OSCacheControl.h>
 #import <string.h>
-#import <dlfcn.h>
-
-typedef void (*HookFn)(void *symbol, void *hook, void **old);
-static HookFn pHook;
 
 static UIWindow *gWin;
 static UIView *gPanel;
@@ -38,35 +36,29 @@ static void note(NSString *s) {
     });
 }
 
-static bool rTrue(void) { return true; }
-static void *gOld[3];
-
-static BOOL loadHook(void) {
-    if (pHook) return YES;
-    pHook = (HookFn)dlsym(RTLD_DEFAULT, "MSHookFunction");
-    if (pHook) return YES;
-
-    NSString *fw = [[[NSBundle mainBundle] bundlePath]
-        stringByAppendingPathComponent:@"Frameworks/CydiaSubstrate.framework/CydiaSubstrate"];
-    void *h = dlopen(fw.fileSystemRepresentation, RTLD_NOW);
-    if (!h) h = dlopen(fw.fileSystemRepresentation, RTLD_LAZY);
-    if (!h) { note([NSString stringWithFormat:@"dlopen failed: %s", dlerror()]); return NO; }
-    pHook = (HookFn)dlsym(h, "MSHookFunction");
-    if (!pHook) { note(@"dlsym failed"); return NO; }
+static BOOL patchRet(uintptr_t addr, uint32_t val) {
+    vm_address_t page = addr & ~0xFFFULL;
+    if (vm_protect(mach_task_self(), page, 0x4000, false,
+                   VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE) != KERN_SUCCESS)
+        return NO;
+    uint32_t insns[2];
+    insns[0] = 0x52800000 | ((val & 0xFFFF) << 5);
+    insns[1] = 0xD65F03C0;
+    memcpy((void *)addr, insns, 8);
+    sys_icache_invalidate((void *)addr, 8);
     return YES;
 }
 
 static void installHooks(void) {
-    if (!loadHook()) return;
     uintptr_t b = ufBase();
     if (!b) { note(@"no UnityFramework"); return; }
 
     uintptr_t addrs[] = { 0x47EDC28, 0x47EE08C, 0x47EF9B4 };
+    int ok = 0;
     for (int i = 0; i < 3; i++) {
-        note([NSString stringWithFormat:@"hooking %d", i]);
-        pHook((void *)(b + addrs[i]), (void *)rTrue, &gOld[i]);
+        if (patchRet(b + addrs[i], 1)) ok++;
     }
-    note([NSString stringWithFormat:@"OK 3 hooks @ %p", (void *)b]);
+    note([NSString stringWithFormat:@"patched %d/3 @ %p", ok, (void *)b]);
 }
 
 static void build(void) {
