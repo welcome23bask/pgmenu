@@ -10,6 +10,7 @@ static HookFn pHook;
 static UIWindow *gWin;
 static UIView *gPanel;
 static UILabel *gStatus;
+static int gTries;
 
 static UIWindowScene *activeScene(void) {
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
@@ -61,8 +62,15 @@ static void installHooks(void) {
 
 static void build(void) {
     UIWindowScene *sc = activeScene();
-    if (sc) gWin = [[UIWindow alloc] initWithWindowScene:sc];
-    else gWin = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    if (!sc) {
+        if (gTries++ < 40) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ build(); });
+        }
+        return;
+    }
+
+    gWin = [[UIWindow alloc] initWithWindowScene:sc];
     gWin.windowLevel = UIWindowLevelAlert + 100;
     gWin.backgroundColor = UIColor.clearColor;
     gWin.rootViewController = [UIViewController new];
@@ -83,19 +91,20 @@ static void build(void) {
     gPanel = [[UIView alloc] initWithFrame:CGRectMake(10, 220, bnd.size.width - 20, 50)];
     gPanel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.9];
     gPanel.layer.cornerRadius = 10;
+    gPanel.hidden = YES;
     [gWin.rootViewController.view addSubview:gPanel];
 
     gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 8, bnd.size.width - 40, 34)];
     gStatus.numberOfLines = 0;
     gStatus.textColor = UIColor.greenColor;
     gStatus.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
-    gStatus.text = @"...";
+    gStatus.text = @"ui ready";
     [gPanel addSubview:gStatus];
-
-    installHooks();
 }
 
 __attribute__((constructor)) static void start(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ installHooks(); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
 }
