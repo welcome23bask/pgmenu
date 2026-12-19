@@ -1,11 +1,12 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <dyld.h>
 #import <string.h>
-#import <stdlib.h>
+
+extern void MSHookFunction(void *symbol, void *hook, void **old);
 
 static UIWindow *gWin;
 static UIView *gPanel;
-static UITextView *gOut;
 static UILabel *gStatus;
 
 static UIWindowScene *activeScene(void) {
@@ -17,32 +18,39 @@ static UIWindowScene *activeScene(void) {
     return nil;
 }
 
-static BOOL interesting(const char *n) {
-    if (!n) return NO;
-    return !strncmp(n, "GPG", 3) || !strncmp(n, "GUL", 3);
+static uintptr_t ufBase(void) {
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const char *n = _dyld_get_image_name(i);
+        if (n && strstr(n, "UnityFramework"))
+            return _dyld_get_image_vmaddr_slide(i);
+    }
+    return 0;
 }
 
-static void scan(void) {
-    gStatus.text = @"scanning...";
-    NSMutableString *buf = [NSMutableString string];
-    int count = objc_getClassList(NULL, 0);
-    Class *classes = (Class *)malloc(sizeof(Class) * count);
-    objc_getClassList(classes, count);
-    int hits = 0;
-    for (int i = 0; i < count; i++) {
-        const char *n = class_getName(classes[i]);
-        if (!interesting(n)) continue;
-        hits++;
-        [buf appendFormat:@"== %s\n", n];
-        unsigned int mc = 0;
-        Method *ms = class_copyMethodList(classes[i], &mc);
-        for (unsigned int j = 0; j < mc; j++)
-            [buf appendFormat:@"   -%s\n", sel_getName(method_getName(ms[j]))];
-        free(ms);
-    }
-    free(classes);
-    gStatus.text = [NSString stringWithFormat:@"total %d, classes %d", count, hits];
-    gOut.text = hits ? buf : @"no matches";
+static void note(NSString *s) {
+    dispatch_async(dispatch_get_main_queue(), ^{ gStatus.text = s; });
+}
+
+static bool rTrue(void) { return true; }
+static int  rZero(void) { return 0; }
+
+static void *gOld[11];
+
+static void installHooks(void) {
+    uintptr_t b = ufBase();
+    if (!b) { note(@"UnityFramework not found"); return; }
+
+    uintptr_t bools[] = {
+        0x47ED430, 0x47EDC28, 0x47EDD84, 0x47EDDDC,
+        0x47EDF6C, 0x47EE398, 0x47ED8F4, 0x47EF5D8,
+        0x47EE08C, 0x47EF9B4
+    };
+    for (int i = 0; i < 10; i++)
+        MSHookFunction((void *)(b + bools[i]), (void *)rTrue, &gOld[i]);
+
+    MSHookFunction((void *)(b + 0x47EDEEC), (void *)rZero, &gOld[10]);
+
+    note([NSString stringWithFormat:@"11 hooks @ %p", (void *)b]);
 }
 
 static void build(void) {
@@ -66,35 +74,23 @@ static void build(void) {
         forControlEvents:UIControlEventTouchUpInside];
     [gWin.rootViewController.view addSubview:b];
 
-    gPanel = [[UIView alloc] initWithFrame:bnd];
+    gPanel = [[UIView alloc] initWithFrame:CGRectMake(10, 220, bnd.size.width - 20, 50)];
     gPanel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.9];
+    gPanel.layer.cornerRadius = 10;
     gPanel.hidden = YES;
     [gWin.rootViewController.view addSubview:gPanel];
 
-    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 60, bnd.size.width - 20, 24)];
-    gStatus.text = @"ready";
-    gStatus.textColor = UIColor.yellowColor;
-    gStatus.font = [UIFont boldSystemFontOfSize:14];
+    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 8, bnd.size.width - 40, 34)];
+    gStatus.numberOfLines = 0;
+    gStatus.textColor = UIColor.greenColor;
+    gStatus.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    gStatus.text = @"...";
     [gPanel addSubview:gStatus];
 
-    UIButton *s = [UIButton buttonWithType:UIButtonTypeSystem];
-    s.frame = CGRectMake(10, 90, 90, 34);
-    [s setTitle:@"SCAN" forState:UIControlStateNormal];
-    s.backgroundColor = [UIColor colorWithWhite:0.3 alpha:1];
-    [s setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    [s addAction:[UIAction actionWithHandler:^(UIAction *a){ scan(); }]
-        forControlEvents:UIControlEventTouchUpInside];
-    [gPanel addSubview:s];
-
-    gOut = [[UITextView alloc] initWithFrame:CGRectMake(10, 132, bnd.size.width - 20, bnd.size.height - 150)];
-    gOut.backgroundColor = UIColor.blackColor;
-    gOut.textColor = UIColor.greenColor;
-    gOut.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
-    gOut.editable = NO;
-    [gPanel addSubview:gOut];
+    installHooks();
 }
 
 __attribute__((constructor)) static void start(void) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
 }
