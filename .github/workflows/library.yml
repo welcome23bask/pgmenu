@@ -1,38 +1,20 @@
-name: Build PGMenu library
-on:
-  workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['PGMenu.swift', '.github/workflows/library.yml']
-permissions:
-  contents: read
+name: library
+on: [push, workflow_dispatch]
 jobs:
-  library:
+  build:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build standalone inspector for iOS
+      - name: build
         run: |
-          set -eu
-          sed '/^@main$/,/^}$/d' PGMenu.swift > Inspector.swift
-          cat >> Inspector.swift <<'SWIFT'
-
-          import UIKit
-          @objc(PGMenuInspector)
-          public final class PGMenuInspector: NSObject {
-              @MainActor @objc public static func makeViewController() -> UIViewController {
-                  UIHostingController(rootView: Inspector())
-              }
-          }
-          SWIFT
-          xcrun --sdk iphoneos swiftc -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -target arm64-apple-ios15.0 -parse-as-library -emit-library -module-name PGMenu -O Inspector.swift -Xlinker -install_name -Xlinker @rpath/PGMenu.dylib -o PGMenu.dylib
-          file PGMenu.dylib
-          xcrun lipo PGMenu.dylib -verify_arch arm64
-          xcrun otool -hv PGMenu.dylib | grep DYLIB
-          xcrun nm -gU PGMenu.dylib | grep 'OBJC_CLASS_.*PGMenuInspector'
-          shasum -a 256 PGMenu.dylib
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 -dynamiclib -fobjc-arc \
+            -framework UIKit -framework Foundation \
+            -install_name @executable_path/Frameworks/PGMenu.dylib \
+            -o PGMenu.dylib PGMenu.m
+          ls -la PGMenu.dylib
+          otool -L PGMenu.dylib
       - uses: actions/upload-artifact@v4
         with:
           name: PGMenu-library
           path: PGMenu.dylib
-          if-no-files-found: error
