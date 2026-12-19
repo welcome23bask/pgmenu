@@ -5,6 +5,9 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '6.0.x'
       - name: get ipa
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -18,7 +21,6 @@ jobs:
           ls -d work/Payload/*.app
       - name: get dumper
         run: |
-          brew install dotnet
           git clone --depth 1 https://github.com/Perfare/Il2CppDumper
           cd Il2CppDumper
           dotnet build -c Release
@@ -27,14 +29,9 @@ jobs:
           APP=$(ls -d work/Payload/*.app)
           BIN=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")
           META=$(find "$APP" -name global-metadata.dat | head -1)
-          echo "binary: $BIN"
-          echo "meta: $META"
           DLL=$(find Il2CppDumper -name Il2CppDumper.dll -path '*bin/Release*' | head -1)
-          if [ -z "$DLL" ]; then
-            DLL=$(find Il2CppDumper -name Il2CppDumper.dll -not -path '*ref*' | head -1)
-          fi
+          echo "binary: $BIN"
           echo "dll: $DLL"
-          ls -la "$(dirname "$DLL")"
           dotnet "$DLL" "$APP/$BIN" "$META" out
       - name: find candidates
         run: |
