@@ -6,9 +6,9 @@
 #import <string.h>
 
 static char *gTok;
-static void *gStr;
+static void *gStrA, *gStrB;
 static void *(*pStrNew)(const char *);
-static volatile int gCalls;
+static volatile int gA, gB;
 static UIWindow *gWin;
 static UILabel *gStatus;
 static int gTries;
@@ -36,16 +36,20 @@ static BOOL makeRW(uintptr_t a) {
     return NO;
 }
 
-static void *stub(void *self) {
-    gCalls++;
-    if (!gStr && pStrNew && gTok) gStr = pStrNew(gTok);
-    return gStr;
+static void *stubA(void *self) {
+    gA++;
+    if (!gStrA && pStrNew && gTok) gStrA = pStrNew(gTok);
+    return gStrA;
+}
+
+static void *stubB(void *self) {
+    gB++;
+    if (!gStrB && pStrNew && gTok) gStrB = pStrNew(gTok);
+    return gStrB;
 }
 
 static void refresh(void) {
-    if (gStatus)
-        gStatus.text = [NSString stringWithFormat:@"calls %d len %lu",
-                        gCalls, (unsigned long)(gTok ? strlen(gTok) : 0)];
+    if (gStatus) gStatus.text = [NSString stringWithFormat:@"A %d  B %d", gA, gB];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ refresh(); });
 }
@@ -54,8 +58,7 @@ static void run(void) {
     NSString *p = [[NSBundle mainBundle] pathForResource:@"token" ofType:@"txt"];
     NSString *t = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
     t = [t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (!t.length) { note(@"no token file"); return; }
-    gTok = strdup(t.UTF8String);
+    if (t.length) gTok = strdup(t.UTF8String);
 
     pStrNew = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "il2cpp_string_new");
     if (!pStrNew) { note(@"no il2cpp_string_new"); return; }
@@ -68,9 +71,11 @@ static void run(void) {
     }
     if (!b) { note(@"no UnityFramework"); return; }
 
-    uintptr_t slot = b + 0xbb0ac38;
-    if (!makeRW(slot)) { note(@"slot rw fail"); return; }
-    *(uint64_t *)slot = (uint64_t)(uintptr_t)stub | 0x1000000000000ULL;
+    uintptr_t sa = b + 0xbb0aca0;
+    uintptr_t sb = b + 0xbb0abf0;
+    if (!makeRW(sa) || !makeRW(sb)) { note(@"rw fail"); return; }
+    *(uint64_t *)sa = (uint64_t)(uintptr_t)stubA | 0x1000000000000ULL;
+    *(uint64_t *)sb = (uint64_t)(uintptr_t)stubB | 0x1000000000000ULL;
 
     refresh();
 }
