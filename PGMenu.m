@@ -1,5 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <string.h>
+#import <stdlib.h>
 
 static UIWindow *gWin;
 static UIView *gPanel;
@@ -29,7 +31,7 @@ static BOOL interesting(const char *n) {
 static void scan(void) {
     gOut.text = @"";
     int count = objc_getClassList(NULL, 0);
-    Class *classes = malloc(sizeof(Class) * count);
+    Class *classes = (Class *)malloc(sizeof(Class) * count);
     objc_getClassList(classes, count);
     for (int i = 0; i < count; i++) {
         const char *n = class_getName(classes[i]);
