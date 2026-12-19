@@ -48,33 +48,42 @@ static BOOL makeWritable(uintptr_t addr) {
     return NO;
 }
 
-static BOOL patchRet(uintptr_t addr, uint32_t val) {
-    if (!makeWritable(addr)) return NO;
-    uint32_t insns[2];
-    insns[0] = 0x52800000 | ((val & 0xFFFF) << 5);
-    insns[1] = 0xD65F03C0;
-    memcpy((void *)addr, insns, 8);
-    sys_icache_invalidate((void *)addr, 8);
+static BOOL patchOne(uintptr_t off) {
+    uintptr_t b = ufBase();
+    if (!b) { note(@"no UnityFramework"); return NO; }
+    uintptr_t a = b + off;
+    uint32_t before = *(uint32_t *)a;
+    if (before == 0 || before == 0xFFFFFFFF) {
+        note([NSString stringWithFormat:@"%lx bad %08x", (unsigned long)a, before]);
+        return NO;
+    }
+    if (!makeWritable(a)) {
+        note([NSString stringWithFormat:@"%lx prot fail", (unsigned long)a]);
+        return NO;
+    }
+    uint32_t insns[2] = { 0x52800020, 0xD65F03C0 };
+    memcpy((void *)a, insns, 8);
+    sys_icache_invalidate((void *)a, 8);
+    note([NSString stringWithFormat:@"%lx ok %08x", (unsigned long)a, before]);
     return YES;
 }
 
 static void patchAll(void) {
-    uintptr_t b = ufBase();
-    if (!b) { note(@"no UnityFramework"); return; }
+    patchOne(0x47EDC28);
+    patchOne(0x47EE08C);
+    patchOne(0x47EF9B4);
+}
 
-    uintptr_t addrs[3] = { 0x47EDC28, 0x47EE08C, 0x47EF9B4 };
-    NSMutableString *r = [NSMutableString string];
-    for (int i = 0; i < 3; i++) {
-        uintptr_t a = b + addrs[i];
-        uint32_t before = *(uint32_t *)a;
-        BOOL ok = patchRet(a, 1);
-        [r appendFormat:@"#%d %@ %08x\n", i, ok ? @"ok" : @"FAIL", before];
-    }
-    note(r);
+static void afterFound(void) {
+    patchOne(0x47EDC28);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ patchOne(0x47EE08C); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ patchOne(0x47EF9B4); });
 }
 
 static void poll(void) {
-    if (ufBase()) { patchAll(); return; }
+    if (ufBase()) { afterFound(); return; }
     if (gPoll++ < 300)
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ poll(); });
@@ -118,9 +127,8 @@ static void build(void) {
 }
 
 __attribute__((constructor)) static void start(void) {
-    poll();
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ patchAll(); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ poll(); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
 }
