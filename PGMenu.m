@@ -27,13 +27,16 @@ static void note(NSString *s) {
 static BOOL makeRWX(uintptr_t a) {
     vm_size_t ps = vm_page_size;
     uintptr_t page = a & ~(uintptr_t)(ps - 1);
-    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) return YES;
+    vm_protect(mach_task_self(), page, ps, TRUE,
+               VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE);
     if (vm_protect(mach_task_self(), page, ps, FALSE,
-                   VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE) == KERN_SUCCESS) return YES;
+                   VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE) == KERN_SUCCESS)
+        return YES;
+    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) return YES;
     return NO;
 }
 
-static uintptr_t findCave(uintptr_t *outEnd) {
+static uintptr_t findCave(void) {
     for (uint32_t i = 0; i < _dyld_image_count(); i++) {
         const char *n = _dyld_get_image_name(i);
         if (!n || !strstr(n, "UnityFramework")) continue;
@@ -62,12 +65,10 @@ static uintptr_t findCave(uintptr_t *outEnd) {
             p += lc->cmdsize;
         }
         if (!textEnd || textEnd <= lastSec + 16) continue;
-        if (outEnd) *outEnd = textEnd;
 
-        for (uintptr_t a = (textEnd - 16) & ~(uintptr_t)3; a >= lastSec; a -= 4) {
+        for (uintptr_t a = (textEnd - 16) & ~(uintptr_t)3; a > lastSec; a -= 4) {
             uint32_t *q = (uint32_t *)a;
             if (q[0] == 0 && q[1] == 0 && q[2] == 0 && q[3] == 0) return a;
-            if (a < lastSec + 4) break;
         }
     }
     return 0;
@@ -87,11 +88,9 @@ static void run(void) {
     }
     if (!b) { note(@"no UnityFramework"); return; }
 
-    uintptr_t end = 0;
-    uintptr_t cave = findCave(&end);
-    if (!cave) { note([NSString stringWithFormat:@"no cave, textEnd %lx", (unsigned long)end]); return; }
-
-    if (!makeRWX(cave)) { note([NSString stringWithFormat:@"cave rwx fail %lx", (unsigned long)cave]); return; }
+    uintptr_t cave = findCave();
+    if (!cave) { note(@"no cave"); return; }
+    if (!makeRWX(cave)) { note(@"cave rwx fail"); return; }
 
     uint32_t *c = (uint32_t *)cave;
     c[0] = 0x58000040;
@@ -103,10 +102,7 @@ static void run(void) {
     if (!makeRWX(target)) { note(@"target rwx fail"); return; }
 
     int64_t imm = ((int64_t)cave - (int64_t)target) / 4;
-    if (imm < -(1 << 25) || imm >= (1 << 25)) {
-        note([NSString stringWithFormat:@"range %lx", (unsigned long)cave]);
-        return;
-    }
+    if (imm < -(1 << 25) || imm >= (1 << 25)) { note(@"range fail"); return; }
     *(uint32_t *)target = 0x14000000 | (uint32_t)(imm & 0x03FFFFFF);
     sys_icache_invalidate((void *)target, 4);
     note([NSString stringWithFormat:@"hook ok cave %lx", (unsigned long)cave]);
