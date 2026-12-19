@@ -38,8 +38,12 @@ jobs:
       - name: token and dylib
         run: |
           APP=$(ls -d work/Payload/*.app)
-          cp token.txt "$APP/token.txt"
-          cp PGMenu.dylib "$APP/Frameworks/PGMenu.dylib"
+          TOK=$(find "$GITHUB_WORKSPACE" -name token.txt | head -1)
+          echo "token file: $TOK"
+          cp "$TOK" "$APP/token.txt"
+          DYL=$(find "$GITHUB_WORKSPACE" -name PGMenu.dylib | head -1)
+          echo "dylib: $DYL"
+          cp "$DYL" "$APP/Frameworks/PGMenu.dylib"
           git clone https://github.com/Tyilo/insert_dylib
           SRC=$(find insert_dylib -name 'main.*' | head -1)
           clang -I"$(dirname "$SRC")" -framework Foundation -o insert_dylib_bin "$SRC"
