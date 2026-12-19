@@ -8,6 +8,7 @@
 static char *gTok;
 static void *gStr;
 static void *(*pStrNew)(const char *);
+static volatile int gCalls;
 static UIWindow *gWin;
 static UILabel *gStatus;
 static int gTries;
@@ -36,8 +37,17 @@ static BOOL makeRW(uintptr_t a) {
 }
 
 static void *stub(void *self) {
+    gCalls++;
     if (!gStr && pStrNew && gTok) gStr = pStrNew(gTok);
     return gStr;
+}
+
+static void refresh(void) {
+    if (gStatus)
+        gStatus.text = [NSString stringWithFormat:@"calls %d len %lu",
+                        gCalls, (unsigned long)(gTok ? strlen(gTok) : 0)];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ refresh(); });
 }
 
 static void run(void) {
@@ -60,12 +70,9 @@ static void run(void) {
 
     uintptr_t slot = b + 0xbb0ac38;
     if (!makeRW(slot)) { note(@"slot rw fail"); return; }
-
-    uint64_t before = *(uint64_t *)slot;
     *(uint64_t *)slot = (uint64_t)(uintptr_t)stub | 0x1000000000000ULL;
 
-    note([NSString stringWithFormat:@"slot %lx %llx->%llx",
-          (unsigned long)slot, before, *(unsigned long long *)slot]);
+    refresh();
 }
 
 static void build(void) {
@@ -81,11 +88,11 @@ static void build(void) {
     gWin.backgroundColor = UIColor.clearColor;
     gWin.rootViewController = [UIViewController new];
     [gWin makeKeyAndVisible];
-    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 90)];
+    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 60)];
     gStatus.numberOfLines = 0;
     gStatus.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
     gStatus.textColor = UIColor.greenColor;
-    gStatus.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
+    gStatus.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
     gStatus.text = @"...";
     [gWin.rootViewController.view addSubview:gStatus];
 }
