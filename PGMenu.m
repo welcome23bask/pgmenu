@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <mach-o/dyld.h>
+#import <mach-o/loader.h>
 #import <mach/mach.h>
 #import <sys/mman.h>
 #import <libkern/OSCacheControl.h>
@@ -20,35 +21,52 @@ static UIWindowScene *activeScene(void) {
     return nil;
 }
 
-static uintptr_t ufBase(void) {
-    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
-        const char *n = _dyld_get_image_name(i);
-        if (n && strstr(n, "UnityFramework"))
-            return _dyld_get_image_vmaddr_slide(i);
-    }
-    return 0;
-}
-
 static void note(NSString *s) {
     dispatch_async(dispatch_get_main_queue(), ^{ if (gStatus) gStatus.text = s; });
 }
 
-static uintptr_t findCave(uintptr_t t) {
-    for (uintptr_t d = 0x1000; d < 0x0800000; d += 4) {
-        uintptr_t cands[2] = { t - d, t + d };
-        for (int k = 0; k < 2; k++) {
-            uintptr_t a = cands[k];
-            uint32_t *p = (uint32_t *)a;
-            if (p[0] == 0 && p[1] == 0 && p[2] == 0 && p[3] == 0) return a;
+static uintptr_t findCave(void) {
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const char *n = _dyld_get_image_name(i);
+        if (!n || !strstr(n, "UnityFramework")) continue;
+
+        const struct mach_header_64 *h =
+            (const struct mach_header_64 *)_dyld_get_image_header(i);
+        if (!h) return 0;
+        intptr_t slide = _dyld_get_image_vmaddr_slide(i);
+
+        uintptr_t textEnd = 0, nextStart = 0;
+        const uint8_t *p = (const uint8_t *)(h + 1);
+        for (uint32_t c = 0; c < h->ncmds; c++) {
+            const struct load_command *lc = (const struct load_command *)p;
+            if (lc->cmd == LC_SEGMENT_64) {
+                const struct segment_command_64 *s = (const struct segment_command_64 *)lc;
+                uintptr_t start = (uintptr_t)(s->vmaddr + slide);
+                uintptr_t end = start + s->vmsize;
+                if (!strcmp(s->segname, "__TEXT")) {
+                    textEnd = end;
+                } else if (textEnd && start > textEnd && (!nextStart || start < nextStart)) {
+                    nextStart = start;
+                }
+            }
+            p += lc->cmdsize;
+        }
+        if (!textEnd) continue;
+
+        uintptr_t limit = nextStart ? nextStart : textEnd;
+        uintptr_t floor = textEnd > 0x20000 ? textEnd - 0x20000 : 0;
+        for (uintptr_t a = (limit - 16) & ~(uintptr_t)3; a > floor; a -= 4) {
+            uint32_t *q = (uint32_t *)a;
+            if (q[0] == 0 && q[1] == 0 && q[2] == 0 && q[3] == 0) return a;
         }
     }
     return 0;
 }
 
 static BOOL hookString(uintptr_t target) {
-    if (!gToken) return NO;
-    gCave = findCave(target);
-    if (!gCave) return NO;
+    if (!gToken) { note(@"no token"); return NO; }
+    gCave = findCave();
+    if (!gCave) { note(@"no cave"); return NO; }
 
     vm_size_t ps = vm_page_size;
     uintptr_t cp = gCave & ~(uintptr_t)(ps - 1);
@@ -76,7 +94,13 @@ static void run(void) {
     gToken = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
     gToken = [gToken stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (!gToken.length) { note(@"no token file"); return; }
-    uintptr_t b = ufBase();
+
+    uintptr_t b = 0;
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const char *n = _dyld_get_image_name(i);
+        if (n && strstr(n, "UnityFramework"))
+            b = _dyld_get_image_vmaddr_slide(i);
+    }
     if (!b) { note(@"no UnityFramework"); return; }
     BOOL ok = hookString(b + 0x47EDC08);
     note([NSString stringWithFormat:@"hook %@ cave %lx", ok ? @"ok" : @"FAIL", (unsigned long)gCave]);
@@ -95,7 +119,7 @@ static void build(void) {
     gWin.backgroundColor = UIColor.clearColor;
     gWin.rootViewController = [UIViewController new];
     [gWin makeKeyAndVisible];
-    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 60)];
+    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 70)];
     gStatus.numberOfLines = 0;
     gStatus.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
     gStatus.textColor = UIColor.greenColor;
