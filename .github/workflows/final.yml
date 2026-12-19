@@ -38,7 +38,7 @@ jobs:
       - name: token and dylib
         run: |
           APP=$(ls -d work/Payload/*.app)
-          TOK=$(find "$GITHUB_WORKSPACE" -name token.txt | head -1)
+          TOK=$(find "$GITHUB_WORKSPACE" -name 'token.t*' | head -1)
           echo "token file: $TOK"
           cp "$TOK" "$APP/token.txt"
           DYL=$(find "$GITHUB_WORKSPACE" -name PGMenu.dylib | head -1)
