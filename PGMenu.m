@@ -7,7 +7,6 @@
 #import <string.h>
 
 static NSString *gToken;
-static uintptr_t gCave;
 static UIWindow *gWin;
 static UILabel *gStatus;
 static int gTries;
@@ -25,7 +24,16 @@ static void note(NSString *s) {
     dispatch_async(dispatch_get_main_queue(), ^{ if (gStatus) gStatus.text = s; });
 }
 
-static uintptr_t findCave(void) {
+static BOOL makeRWX(uintptr_t a) {
+    vm_size_t ps = vm_page_size;
+    uintptr_t page = a & ~(uintptr_t)(ps - 1);
+    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) return YES;
+    if (vm_protect(mach_task_self(), page, ps, FALSE,
+                   VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE) == KERN_SUCCESS) return YES;
+    return NO;
+}
+
+static uintptr_t findCave(uintptr_t *outEnd) {
     for (uint32_t i = 0; i < _dyld_image_count(); i++) {
         const char *n = _dyld_get_image_name(i);
         if (!n || !strstr(n, "UnityFramework")) continue;
@@ -35,58 +43,34 @@ static uintptr_t findCave(void) {
         if (!h) return 0;
         intptr_t slide = _dyld_get_image_vmaddr_slide(i);
 
-        uintptr_t textEnd = 0, nextStart = 0;
+        uintptr_t textEnd = 0, lastSec = 0;
         const uint8_t *p = (const uint8_t *)(h + 1);
         for (uint32_t c = 0; c < h->ncmds; c++) {
             const struct load_command *lc = (const struct load_command *)p;
             if (lc->cmd == LC_SEGMENT_64) {
                 const struct segment_command_64 *s = (const struct segment_command_64 *)lc;
-                uintptr_t start = (uintptr_t)(s->vmaddr + slide);
-                uintptr_t end = start + s->vmsize;
                 if (!strcmp(s->segname, "__TEXT")) {
-                    textEnd = end;
-                } else if (textEnd && start > textEnd && (!nextStart || start < nextStart)) {
-                    nextStart = start;
+                    textEnd = (uintptr_t)(s->vmaddr + s->vmsize + slide);
+                    const struct section_64 *sec =
+                        (const struct section_64 *)((const uint8_t *)s + sizeof(*s));
+                    for (uint32_t k = 0; k < s->nsects; k++) {
+                        uintptr_t e = (uintptr_t)(sec[k].addr + sec[k].size + slide);
+                        if (e > lastSec) lastSec = e;
+                    }
                 }
             }
             p += lc->cmdsize;
         }
-        if (!textEnd) continue;
+        if (!textEnd || textEnd <= lastSec + 16) continue;
+        if (outEnd) *outEnd = textEnd;
 
-        uintptr_t limit = nextStart ? nextStart : textEnd;
-        uintptr_t floor = textEnd > 0x20000 ? textEnd - 0x20000 : 0;
-        for (uintptr_t a = (limit - 16) & ~(uintptr_t)3; a > floor; a -= 4) {
+        for (uintptr_t a = (textEnd - 16) & ~(uintptr_t)3; a >= lastSec; a -= 4) {
             uint32_t *q = (uint32_t *)a;
             if (q[0] == 0 && q[1] == 0 && q[2] == 0 && q[3] == 0) return a;
+            if (a < lastSec + 4) break;
         }
     }
     return 0;
-}
-
-static BOOL hookString(uintptr_t target) {
-    if (!gToken) { note(@"no token"); return NO; }
-    gCave = findCave();
-    if (!gCave) { note(@"no cave"); return NO; }
-
-    vm_size_t ps = vm_page_size;
-    uintptr_t cp = gCave & ~(uintptr_t)(ps - 1);
-    if (mprotect((void *)cp, ps, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return NO;
-
-    uint32_t *c = (uint32_t *)gCave;
-    c[0] = 0x58000040;
-    c[1] = 0xD65F03C0;
-    *(uintptr_t *)(gCave + 8) = (uintptr_t)(__bridge void *)gToken;
-    sys_icache_invalidate((void *)gCave, 16);
-
-    uintptr_t page = target & ~(uintptr_t)(ps - 1);
-    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return NO;
-
-    int64_t off = (int64_t)gCave - (int64_t)target;
-    int64_t imm = off / 4;
-    if (imm < -(1 << 25) || imm >= (1 << 25)) return NO;
-    *(uint32_t *)target = 0x14000000 | (uint32_t)(imm & 0x03FFFFFF);
-    sys_icache_invalidate((void *)target, 4);
-    return YES;
 }
 
 static void run(void) {
@@ -102,8 +86,30 @@ static void run(void) {
             b = _dyld_get_image_vmaddr_slide(i);
     }
     if (!b) { note(@"no UnityFramework"); return; }
-    BOOL ok = hookString(b + 0x47EDC08);
-    note([NSString stringWithFormat:@"hook %@ cave %lx", ok ? @"ok" : @"FAIL", (unsigned long)gCave]);
+
+    uintptr_t end = 0;
+    uintptr_t cave = findCave(&end);
+    if (!cave) { note([NSString stringWithFormat:@"no cave, textEnd %lx", (unsigned long)end]); return; }
+
+    if (!makeRWX(cave)) { note([NSString stringWithFormat:@"cave rwx fail %lx", (unsigned long)cave]); return; }
+
+    uint32_t *c = (uint32_t *)cave;
+    c[0] = 0x58000040;
+    c[1] = 0xD65F03C0;
+    *(uintptr_t *)(cave + 8) = (uintptr_t)(__bridge void *)gToken;
+    sys_icache_invalidate((void *)cave, 16);
+
+    uintptr_t target = b + 0x47EDC08;
+    if (!makeRWX(target)) { note(@"target rwx fail"); return; }
+
+    int64_t imm = ((int64_t)cave - (int64_t)target) / 4;
+    if (imm < -(1 << 25) || imm >= (1 << 25)) {
+        note([NSString stringWithFormat:@"range %lx", (unsigned long)cave]);
+        return;
+    }
+    *(uint32_t *)target = 0x14000000 | (uint32_t)(imm & 0x03FFFFFF);
+    sys_icache_invalidate((void *)target, 4);
+    note([NSString stringWithFormat:@"hook ok cave %lx", (unsigned long)cave]);
 }
 
 static void build(void) {
@@ -119,7 +125,7 @@ static void build(void) {
     gWin.backgroundColor = UIColor.clearColor;
     gWin.rootViewController = [UIViewController new];
     [gWin makeKeyAndVisible];
-    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 70)];
+    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 80)];
     gStatus.numberOfLines = 0;
     gStatus.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
     gStatus.textColor = UIColor.greenColor;
