@@ -1,6 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
-#import <dyld.h>
+#import <mach-o/dyld.h>
 #import <string.h>
 
 extern void MSHookFunction(void *symbol, void *hook, void **old);
