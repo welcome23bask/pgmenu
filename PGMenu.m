@@ -2,8 +2,10 @@
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
 #import <string.h>
+#import <dlfcn.h>
 
-extern void MSHookFunction(void *symbol, void *hook, void **old);
+typedef void (*HookFn)(void *symbol, void *hook, void **old);
+static HookFn pHook;
 
 static UIWindow *gWin;
 static UIView *gPanel;
@@ -32,25 +34,29 @@ static void note(NSString *s) {
 }
 
 static bool rTrue(void) { return true; }
-static int  rZero(void) { return 0; }
+static void *gOld[3];
 
-static void *gOld[11];
+static BOOL loadHook(void) {
+    if (pHook) return YES;
+    pHook = (HookFn)dlsym(RTLD_DEFAULT, "MSHookFunction");
+    if (!pHook) {
+        void *h = dlopen("@executable_path/Frameworks/CydiaSubstrate.framework/CydiaSubstrate", RTLD_NOW);
+        if (!h) h = dlopen("/usr/lib/libsubstrate.dylib", RTLD_NOW);
+        if (h) pHook = (HookFn)dlsym(h, "MSHookFunction");
+    }
+    return pHook != NULL;
+}
 
 static void installHooks(void) {
+    if (!loadHook()) { note(@"no MSHookFunction"); return; }
     uintptr_t b = ufBase();
     if (!b) { note(@"UnityFramework not found"); return; }
 
-    uintptr_t bools[] = {
-        0x47ED430, 0x47EDC28, 0x47EDD84, 0x47EDDDC,
-        0x47EDF6C, 0x47EE398, 0x47ED8F4, 0x47EF5D8,
-        0x47EE08C, 0x47EF9B4
-    };
-    for (int i = 0; i < 10; i++)
-        MSHookFunction((void *)(b + bools[i]), (void *)rTrue, &gOld[i]);
+    uintptr_t addrs[] = { 0x47EDC28, 0x47EE08C, 0x47EF9B4 };
+    for (int i = 0; i < 3; i++)
+        pHook((void *)(b + addrs[i]), (void *)rTrue, &gOld[i]);
 
-    MSHookFunction((void *)(b + 0x47EDEEC), (void *)rZero, &gOld[10]);
-
-    note([NSString stringWithFormat:@"11 hooks @ %p", (void *)b]);
+    note([NSString stringWithFormat:@"3 hooks @ %p", (void *)b]);
 }
 
 static void build(void) {
@@ -77,7 +83,6 @@ static void build(void) {
     gPanel = [[UIView alloc] initWithFrame:CGRectMake(10, 220, bnd.size.width - 20, 50)];
     gPanel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.9];
     gPanel.layer.cornerRadius = 10;
-    gPanel.hidden = YES;
     [gWin.rootViewController.view addSubview:gPanel];
 
     gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 8, bnd.size.width - 40, 34)];
@@ -91,6 +96,6 @@ static void build(void) {
 }
 
 __attribute__((constructor)) static void start(void) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
 }
