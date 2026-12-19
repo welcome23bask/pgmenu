@@ -20,8 +20,7 @@ jobs:
       - name: build insert_dylib
         run: |
           git clone https://github.com/Tyilo/insert_dylib
-          cd insert_dylib
-          xcodebuild -project insert_dylib.xcodeproj -scheme insert_dylib -configuration Release build CODE_SIGNING_ALLOWED=NO
+          clang -Iinsert_dylib -framework Foundation -o insert_dylib_bin insert_dylib/main.m
       - name: unpack and inject
         run: |
           mkdir work
@@ -29,10 +28,14 @@ jobs:
           unzip -q ../*.ipa
           cd ..
           APP=$(ls -d work/Payload/*.app)
-          BIN=$(basename "$APP" .app)
-          ./insert_dylib/insert_dylib/build/Release/insert_dylib --inplace \
-            @executable_path/Frameworks/PGMenu.dylib "$APP/$BIN"
+          BIN=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")
+          ./insert_dylib_bin --inplace @executable_path/Frameworks/PGMenu.dylib "$APP/$BIN"
           cp PGMenu.dylib "$APP/Frameworks/"
+      - name: verify
+        run: |
+          APP=$(ls -d work/Payload/*.app)
+          BIN=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")
+          otool -L "$APP/$BIN" | grep -i pgmenu
       - name: pack
         run: cd work && zip -qry ../modded.ipa Payload
       - name: publish
