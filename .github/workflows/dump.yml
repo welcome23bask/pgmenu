@@ -20,7 +20,6 @@ jobs:
           cd work
           unzip -q ../*.ipa
           cd ..
-          ls -d work/Payload/*.app
       - name: get dumper
         run: |
           git clone --depth 1 https://github.com/Doppelglower/Il2CppDumper
@@ -28,22 +27,23 @@ jobs:
           dotnet build -c Release
       - name: dump
         run: |
-          APP=$(ls -d work/Payload/*.app)
+          OUT="$PWD/out"
+          APP=$(ls -d "$PWD"/work/Payload/*.app)
           FW="$APP/Frameworks/UnityFramework.framework"
-          if [ -f "$FW/UnityFramework" ]; then
-            BIN="$FW/UnityFramework"
-          else
-            BIN="$APP/$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")"
-          fi
+          BIN="$FW/UnityFramework"
           META=$(find "$APP" -name global-metadata.dat | head -1)
           DLL=$(find Il2CppDumper -name Il2CppDumper.dll -path '*bin/Release*' | head -1)
+          echo "pwd: $PWD"
+          echo "out: $OUT"
           echo "binary: $BIN"
           echo "meta: $META"
-          dotnet "$DLL" "$BIN" "$META" out > log.txt 2>&1 || true
-          echo "=== first 30 ==="
-          head -30 log.txt
+          dotnet "$DLL" "$BIN" "$META" "$OUT" > log.txt 2>&1 || true
+          echo "=== first 20 ==="
+          head -20 log.txt
+          echo "=== find dump.cs ==="
+          find "$PWD" -name 'dump.cs' -o -name 'script.json' | head
           echo "=== out ==="
-          ls -la out || true
+          ls -la "$OUT" || true
       - name: find candidates
         run: |
           wc -l out/dump.cs || true
@@ -53,3 +53,8 @@ jobs:
           NAMES=$(grep -i -E "integrity|attest|verifydevice|1412" out/dump.cs | grep -oE "[A-Za-z_][A-Za-z0-9_]*\(" | tr -d '(' | sort -u | head -30)
           echo "candidates: $NAMES"
           for n in $NAMES; do grep -o "\"$n\":{[^}]*}" out/script.json | head -1; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dump-output
+          path: out/
