@@ -23,26 +23,21 @@ jobs:
           cd work
           unzip -q ../*.ipa
           cd ..
-      - name: metadata patch
+      - name: disk patch
         run: |
-          META=$(find work -name global-metadata.dat | head -1)
-          python3 - "$META" <<'EOF'
+          BIN=$(ls -d work/Payload/*.app)/Frameworks/UnityFramework.framework/UnityFramework
+          python3 - "$BIN" <<'EOF'
           import sys
-          p = sys.argv[1]
-          data = open(p, "rb").read()
-          needle = b"Unavailable\x00"
-          idxs = []
-          start = 0
-          while True:
-              i = data.find(needle, start)
-              if i < 0: break
-              idxs.append(i)
-              start = i + 1
-          print("found", len(idxs))
-          for i in idxs:
-              data = data[:i] + b"_OK\x00" + data[i+4:]
-          open(p, "wb").write(data)
-          print("patched")
+          path = sys.argv[1]
+          TRUE = b"\x20\x00\x80\x52\xc0\x03\x5f\xd6"
+          patches = {
+              0x47EDC28: TRUE, 0x47EE08C: TRUE, 0x47EF9B4: TRUE,
+              0x47EE398: TRUE, 0x47ED8F4: TRUE, 0x47EF5D8: TRUE,
+          }
+          for off, body in patches.items():
+              with open(path, "r+b") as f:
+                  f.seek(off); f.write(body)
+              print(hex(off), "patched")
           EOF
       - name: token and dylib
         run: |
