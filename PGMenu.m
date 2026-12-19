@@ -37,10 +37,8 @@ static BOOL patchRet(uintptr_t addr, uint32_t val) {
     vm_address_t page = addr & ~(uintptr_t)(ps - 1);
     if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
         if (vm_protect(mach_task_self(), page, ps, false,
-                       VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE) != KERN_SUCCESS) {
-            note([NSString stringWithFormat:@"prot %lx", (unsigned long)addr]);
+                       VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE) != KERN_SUCCESS)
             return NO;
-        }
     }
     uint32_t insns[2];
     insns[0] = 0x52800000 | ((val & 0xFFFF) << 5);
@@ -54,27 +52,14 @@ static void patchAll(void) {
     uintptr_t b = ufBase();
     if (!b) { note(@"no UnityFramework"); return; }
 
-    thread_act_array_t threads;
-    mach_msg_type_number_t count;
-    task_suspend(mach_task_self());
-    task_threads(mach_task_self(), &threads, &count);
-    for (mach_msg_type_number_t i = 0; i < count; i++)
-        thread_suspend(threads[i]);
-
-    uintptr_t addrs[3] = { 0x47EDC28, 0x47EE08C, 0x47EF9B4 };
+    uintptr_t addrs[2] = { 0x47EDC28, 0x47EE08C };
     NSMutableString *r = [NSMutableString string];
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 2; i++) {
         uintptr_t a = b + addrs[i];
         uint32_t before = *(uint32_t *)a;
         BOOL ok = patchRet(a, 1);
-        [r appendFormat:@"#%d %@ %08x  ", i, ok ? @"ok" : @"FAIL", before];
+        [r appendFormat:@"#%d %@ %08x\n", i, ok ? @"ok" : @"FAIL", before];
     }
-
-    for (mach_msg_type_number_t i = 0; i < count; i++)
-        thread_resume(threads[i]);
-    vm_deallocate(mach_task_self(), (vm_address_t)threads, sizeof(thread_t) * count);
-    task_resume(mach_task_self());
-
     note(r);
 }
 
@@ -105,15 +90,15 @@ static void build(void) {
         forControlEvents:UIControlEventTouchUpInside];
     [gWin.rootViewController.view addSubview:b];
 
-    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 220, bnd.size.width - 20, 80)];
+    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 220, bnd.size.width - 20, 90)];
     gStatus.numberOfLines = 0;
-    gStatus.backgroundColor = [UIColor colorWithWhite:0 alpha:0.8];
+    gStatus.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
     gStatus.textColor = UIColor.greenColor;
     gStatus.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
-    gStatus.text = @"auto...";
+    gStatus.text = @"waiting";
     [gWin.rootViewController.view addSubview:gStatus];
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ patchAll(); });
 }
 
