@@ -43,47 +43,53 @@ static BOOL makeWritable(uintptr_t addr) {
     if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) return YES;
     if (vm_protect(mach_task_self(), page, ps, false,
                    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE | VM_PROT_COPY) == KERN_SUCCESS) return YES;
-    if (vm_protect(mach_task_self(), page, ps, false,
-                   VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE) == KERN_SUCCESS) return YES;
     return NO;
 }
 
-static BOOL patchOne(uintptr_t off) {
-    uintptr_t b = ufBase();
-    if (!b) { note(@"no UnityFramework"); return NO; }
-    uintptr_t a = b + off;
-    uint32_t before = *(uint32_t *)a;
-    if (before == 0 || before == 0xFFFFFFFF) {
-        note([NSString stringWithFormat:@"%lx bad %08x", (unsigned long)a, before]);
-        return NO;
-    }
-    if (!makeWritable(a)) {
-        note([NSString stringWithFormat:@"%lx prot fail", (unsigned long)a]);
-        return NO;
-    }
-    uint32_t insns[2] = { 0x52800020, 0xD65F03C0 };
-    memcpy((void *)a, insns, 8);
-    sys_icache_invalidate((void *)a, 8);
-    note([NSString stringWithFormat:@"%lx ok %08x", (unsigned long)a, before]);
-    return YES;
-}
+static uintptr_t gTargets[3];
+static int gCount;
 
 static void patchAll(void) {
-    patchOne(0x47EDC28);
-    patchOne(0x47EE08C);
-    patchOne(0x47EF9B4);
-}
+    uintptr_t b = ufBase();
+    if (!b) { note(@"no UnityFramework"); return; }
 
-static void afterFound(void) {
-    patchOne(0x47EDC28);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ patchOne(0x47EE08C); });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ patchOne(0x47EF9B4); });
+    uintptr_t offs[3] = { 0x47EDC28, 0x47EE08C, 0x47EF9B4 };
+    NSMutableString *r = [NSMutableString string];
+
+    gCount = 0;
+    for (int i = 0; i < 3; i++) {
+        uintptr_t a = b + offs[i];
+        uint32_t before = *(uint32_t *)a;
+        if (before == 0 || before == 0xFFFFFFFF) { [r appendFormat:@"#%d bad\n", i]; continue; }
+        if (!makeWritable(a)) { [r appendFormat:@"#%d prot\n", i]; continue; }
+        gTargets[gCount++] = a;
+        [r appendFormat:@"#%d rw %08x\n", i, before];
+    }
+    note(r);
+
+    if (!gCount) return;
+
+    thread_act_array_t threads;
+    mach_msg_type_number_t count;
+    task_suspend(mach_task_self());
+    task_threads(mach_task_self(), &threads, &count);
+    for (mach_msg_type_number_t i = 0; i < count; i++) thread_suspend(threads[i]);
+
+    for (int i = 0; i < gCount; i++) {
+        uint32_t insns[2] = { 0x52800020, 0xD65F03C0 };
+        memcpy((void *)gTargets[i], insns, 8);
+        sys_icache_invalidate((void *)gTargets[i], 8);
+    }
+
+    for (mach_msg_type_number_t i = 0; i < count; i++) thread_resume(threads[i]);
+    vm_deallocate(mach_task_self(), (vm_address_t)threads, sizeof(thread_t) * count);
+    task_resume(mach_task_self());
+
+    note([NSString stringWithFormat:@"patched %d", gCount]);
 }
 
 static void poll(void) {
-    if (ufBase()) { afterFound(); return; }
+    if (ufBase()) { patchAll(); return; }
     if (gPoll++ < 300)
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ poll(); });
@@ -117,7 +123,7 @@ static void build(void) {
         forControlEvents:UIControlEventTouchUpInside];
     [gWin.rootViewController.view addSubview:b];
 
-    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 220, bnd.size.width - 20, 90)];
+    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 220, bnd.size.width - 20, 110)];
     gStatus.numberOfLines = 0;
     gStatus.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
     gStatus.textColor = UIColor.greenColor;
@@ -127,7 +133,7 @@ static void build(void) {
 }
 
 __attribute__((constructor)) static void start(void) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ poll(); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
