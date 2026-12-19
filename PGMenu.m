@@ -46,50 +46,35 @@ static BOOL makeWritable(uintptr_t addr) {
     return NO;
 }
 
-static uintptr_t gTargets[3];
-static int gCount;
+static void patch4(uintptr_t a, uint32_t insn) {
+    if (!makeWritable(a)) { note([NSString stringWithFormat:@"%lx prot", (unsigned long)a]); return; }
+    *(uint32_t *)a = insn;
+    sys_icache_invalidate((void *)a, 4);
+    note([NSString stringWithFormat:@"%lx 4b", (unsigned long)a]);
+}
 
-static void patchAll(void) {
+static void patch8(uintptr_t a) {
+    if (!makeWritable(a)) { note([NSString stringWithFormat:@"%lx prot", (unsigned long)a]); return; }
+    uint32_t insns[2] = { 0x52800020, 0xD65F03C0 };
+    memcpy((void *)a, insns, 8);
+    sys_icache_invalidate((void *)a, 8);
+    note([NSString stringWithFormat:@"%lx 8b", (unsigned long)a]);
+}
+
+static void early(void) {
     uintptr_t b = ufBase();
     if (!b) { note(@"no UnityFramework"); return; }
+    patch4(b + 0x47EDC28, 0x52800020);
+}
 
-    uintptr_t offs[3] = { 0x47EDC28, 0x47EE08C, 0x47EF9B4 };
-    NSMutableString *r = [NSMutableString string];
-
-    gCount = 0;
-    for (int i = 0; i < 3; i++) {
-        uintptr_t a = b + offs[i];
-        uint32_t before = *(uint32_t *)a;
-        if (before == 0 || before == 0xFFFFFFFF) { [r appendFormat:@"#%d bad\n", i]; continue; }
-        if (!makeWritable(a)) { [r appendFormat:@"#%d prot\n", i]; continue; }
-        gTargets[gCount++] = a;
-        [r appendFormat:@"#%d rw %08x\n", i, before];
-    }
-    note(r);
-
-    if (!gCount) return;
-
-    thread_act_array_t threads;
-    mach_msg_type_number_t count;
-    task_suspend(mach_task_self());
-    task_threads(mach_task_self(), &threads, &count);
-    for (mach_msg_type_number_t i = 0; i < count; i++) thread_suspend(threads[i]);
-
-    for (int i = 0; i < gCount; i++) {
-        uint32_t insns[2] = { 0x52800020, 0xD65F03C0 };
-        memcpy((void *)gTargets[i], insns, 8);
-        sys_icache_invalidate((void *)gTargets[i], 8);
-    }
-
-    for (mach_msg_type_number_t i = 0; i < count; i++) thread_resume(threads[i]);
-    vm_deallocate(mach_task_self(), (vm_address_t)threads, sizeof(thread_t) * count);
-    task_resume(mach_task_self());
-
-    note([NSString stringWithFormat:@"patched %d", gCount]);
+static void late(void) {
+    uintptr_t b = ufBase();
+    if (!b) return;
+    patch8(b + 0x47EE08C);
 }
 
 static void poll(void) {
-    if (ufBase()) { patchAll(); return; }
+    if (ufBase()) { early(); return; }
     if (gPoll++ < 300)
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ poll(); });
@@ -119,7 +104,7 @@ static void build(void) {
     b.layer.cornerRadius = 30;
     [b setTitle:@"PG" forState:UIControlStateNormal];
     [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    [b addAction:[UIAction actionWithHandler:^(UIAction *a){ patchAll(); }]
+    [b addAction:[UIAction actionWithHandler:^(UIAction *a){ early(); late(); }]
         forControlEvents:UIControlEventTouchUpInside];
     [gWin.rootViewController.view addSubview:b];
 
@@ -135,6 +120,8 @@ static void build(void) {
 __attribute__((constructor)) static void start(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ poll(); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ late(); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
 }
