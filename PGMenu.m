@@ -10,6 +10,7 @@ static HookFn pHook;
 static UIWindow *gWin;
 static UIView *gPanel;
 static UILabel *gStatus;
+static NSString *gMsg = @"...";
 static int gTries;
 
 static UIWindowScene *activeScene(void) {
@@ -31,7 +32,10 @@ static uintptr_t ufBase(void) {
 }
 
 static void note(NSString *s) {
-    dispatch_async(dispatch_get_main_queue(), ^{ gStatus.text = s; });
+    gMsg = s;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gStatus) gStatus.text = s;
+    });
 }
 
 static bool rTrue(void) { return true; }
@@ -49,24 +53,24 @@ static BOOL loadHook(void) {
 }
 
 static void installHooks(void) {
-    if (!loadHook()) { note(@"no MSHookFunction"); return; }
+    if (!loadHook()) { note(@"NO MSHookFunction"); return; }
     uintptr_t b = ufBase();
-    if (!b) { note(@"UnityFramework not found"); return; }
+    if (!b) { note(@"no UnityFramework"); return; }
 
     uintptr_t addrs[] = { 0x47EDC28, 0x47EE08C, 0x47EF9B4 };
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 3; i++) {
+        note([NSString stringWithFormat:@"hooking %d", i]);
         pHook((void *)(b + addrs[i]), (void *)rTrue, &gOld[i]);
-
-    note([NSString stringWithFormat:@"3 hooks @ %p", (void *)b]);
+    }
+    note([NSString stringWithFormat:@"OK 3 hooks @ %p", (void *)b]);
 }
 
 static void build(void) {
     UIWindowScene *sc = activeScene();
     if (!sc) {
-        if (gTries++ < 40) {
+        if (gTries++ < 40)
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{ build(); });
-        }
         return;
     }
 
@@ -98,7 +102,7 @@ static void build(void) {
     gStatus.numberOfLines = 0;
     gStatus.textColor = UIColor.greenColor;
     gStatus.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
-    gStatus.text = @"ui ready";
+    gStatus.text = gMsg;
     [gPanel addSubview:gStatus];
 }
 
