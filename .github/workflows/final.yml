@@ -41,6 +41,12 @@ jobs:
                   f.seek(off); f.write(body)
               print(hex(off), "patched")
           EOF
+      - name: file sharing
+        run: |
+          APP=$(ls -d work/Payload/*.app)
+          /usr/libexec/PlistBuddy -c "Add :UIFileSharingEnabled bool true" "$APP/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :UIFileSharingEnabled true" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$APP/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :LSSupportsOpeningDocumentsInPlace true" "$APP/Info.plist"
+          echo done
       - name: token and dylib
         run: |
           APP=$(ls -d work/Payload/*.app)
