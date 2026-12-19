@@ -1,0 +1,34 @@
+name: find
+on: [workflow_dispatch]
+jobs:
+  f:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: get ipa
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download clean -p '*.ipa' -D .
+      - name: unpack
+        run: |
+          mkdir work
+          cd work
+          unzip -q ../*.ipa
+          cd ..
+      - name: search
+        run: |
+          BIN=$(ls -d work/Payload/*.app)/Frameworks/UnityFramework.framework/UnityFramework
+          python3 - "$BIN" <<'EOF'
+          import struct, sys
+          data = open(sys.argv[1], "rb").read()
+          for target in (0x47EDC08, 0x47EDC28):
+              needle = struct.pack("<Q", target)
+              hits, i = [], 0
+              while True:
+                  i = data.find(needle, i)
+                  if i < 0:
+                      break
+                  hits.append(hex(i))
+                  i += 1
+              print(hex(target), "->", len(hits), hits[:20])
+          EOF
