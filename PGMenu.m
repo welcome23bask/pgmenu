@@ -1,10 +1,12 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
-#import <string.h>
 
+static NSString *gTok;
+static NSDate *gFuture;
 static UIWindow *gWin;
-static UITextView *gOut;
+static UILabel *gStatus;
 static int gTries;
+static int gHits;
 
 static UIWindowScene *activeScene(void) {
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
@@ -15,19 +17,46 @@ static UIWindowScene *activeScene(void) {
     return nil;
 }
 
-static void scan(void) {
-    NSMutableString *b = [NSMutableString string];
-    int n = objc_getClassList(NULL, 0);
-    Class *cs = (Class *)malloc(sizeof(Class) * n);
-    objc_getClassList(cs, n);
-    for (int i = 0; i < n; i++) {
-        const char *nm = class_getName(cs[i]);
-        if (!nm) continue;
-        if (strstr(nm, "AppCheck") || strstr(nm, "AppAttest") || strstr(nm, "FIRApp"))
-            [b appendFormat:@"%s\n", nm];
+static void note(NSString *s) {
+    dispatch_async(dispatch_get_main_queue(), ^{ if (gStatus) gStatus.text = s; });
+}
+
+static NSString *loadTok(void) {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *p = [docs stringByAppendingPathComponent:@"token.txt"];
+    NSString *t = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
+    if (!t.length) {
+        p = [[NSBundle mainBundle] pathForResource:@"token" ofType:@"txt"];
+        t = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
     }
-    free(cs);
-    gOut.text = b.length ? b : @"no matches";
+    return [t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
+static NSString *tokGet(id self, SEL _cmd) {
+    NSString *t = loadTok();
+    if (t.length) gTok = t;
+    return gTok;
+}
+
+static NSDate *expGet(id self, SEL _cmd) { return gFuture; }
+
+static void hookClass(const char *name) {
+    Class c = objc_getClass(name);
+    if (!c) return;
+    Method tm = class_getInstanceMethod(c, sel_registerName("token"));
+    if (tm) { method_setImplementation(tm, (IMP)tokGet); gHits++; }
+    Method em = class_getInstanceMethod(c, sel_registerName("expirationDate"));
+    if (em) { method_setImplementation(em, (IMP)expGet); gHits++; }
+}
+
+static void run(void) {
+    gTok = loadTok();
+    gFuture = [NSDate dateWithTimeIntervalSinceNow:3000];
+    hookClass("FIRAppCheckToken");
+    hookClass("GACAppCheckToken");
+    hookClass("GACAppCheckStoredToken");
+    hookClass("FIRAppCheckTokenResult");
+    note([NSString stringWithFormat:@"hooked %d, tok %lu", gHits, (unsigned long)gTok.length]);
 }
 
 static void build(void) {
@@ -43,23 +72,18 @@ static void build(void) {
     gWin.backgroundColor = UIColor.clearColor;
     gWin.rootViewController = [UIViewController new];
     [gWin makeKeyAndVisible];
-
-    gOut = [[UITextView alloc] initWithFrame:CGRectMake(8, 140, gWin.bounds.size.width - 16, 420)];
-    gOut.backgroundColor = [UIColor colorWithWhite:0 alpha:0.9];
-    gOut.textColor = UIColor.greenColor;
-    gOut.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
-    gOut.editable = NO;
-    [gWin.rootViewController.view addSubview:gOut];
-
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-    btn.frame = CGRectMake(8, 100, 80, 32);
-    [btn setTitle:@"SCAN" forState:UIControlStateNormal];
-    [btn addAction:[UIAction actionWithHandler:^(UIAction *a){ scan(); }]
-        forControlEvents:UIControlEventTouchUpInside];
-    [gWin.rootViewController.view addSubview:btn];
+    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 60)];
+    gStatus.numberOfLines = 0;
+    gStatus.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
+    gStatus.textColor = UIColor.greenColor;
+    gStatus.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    gStatus.text = @"...";
+    [gWin.rootViewController.view addSubview:gStatus];
 }
 
 __attribute__((constructor)) static void start(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ run(); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
 }
