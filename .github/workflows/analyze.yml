@@ -8,32 +8,6 @@ jobs:
       - run: |
           python3 - <<'EOF'
           raw = open("mod.hex", "rb").read()
-          out = bytearray()
-          for line in raw.split(b"\n"):
-              if b":" in line:
-                  line = line.split(b":", 1)[1]
-              line = line.rstrip(b" \r")
-              if not line:
-                  continue
-              if len(line) >= 2 and line[1] == 0:
-                  out += line[0::2]
-              else:
-                  out += line
-          chars = bytes(out)
-          print("chars", len(chars))
-          print("head", chars[:32].hex())
-
-          def score(s):
-              return sum(1 for c in s if 32 <= c < 127) / max(1, len(s))
-
-          cands = []
-          for k in range(256):
-              a = bytes((c - k) & 0xFF for c in chars)
-              cands.append((score(a), "sub", k, a[:48]))
-              b = bytes(c ^ k for c in chars)
-              cands.append((score(b), "xor", k, b[:48]))
-
-          cands.sort(reverse=True)
-          for sc, m, k, h in cands[:8]:
-              print(f"{sc:.2f} {m} {k:02x}  {h}")
+          print("bytes", len(raw))
+          print(repr(raw[:400]))
           EOF
