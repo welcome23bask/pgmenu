@@ -8,6 +8,7 @@
 
 static UIWindow *gWin;
 static UILabel *gStatus;
+static NSString *gMsg = @"init";
 static int gTries;
 
 static UIWindowScene *activeScene(void) {
@@ -29,17 +30,25 @@ static uintptr_t ufBase(void) {
 }
 
 static void note(NSString *s) {
-    dispatch_async(dispatch_get_main_queue(), ^{ gStatus.text = s; });
+    gMsg = s;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gStatus) gStatus.text = s;
+    });
+}
+
+static BOOL makeWritable(uintptr_t addr) {
+    vm_size_t ps = vm_page_size;
+    vm_address_t page = addr & ~(uintptr_t)(ps - 1);
+    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) return YES;
+    if (vm_protect(mach_task_self(), page, ps, false,
+                   VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE | VM_PROT_COPY) == KERN_SUCCESS) return YES;
+    if (vm_protect(mach_task_self(), page, ps, false,
+                   VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE) == KERN_SUCCESS) return YES;
+    return NO;
 }
 
 static BOOL patchRet(uintptr_t addr, uint32_t val) {
-    vm_size_t ps = vm_page_size;
-    vm_address_t page = addr & ~(uintptr_t)(ps - 1);
-    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
-        if (vm_protect(mach_task_self(), page, ps, false,
-                       VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE) != KERN_SUCCESS)
-            return NO;
-    }
+    if (!makeWritable(addr)) return NO;
     uint32_t insns[2];
     insns[0] = 0x52800000 | ((val & 0xFFFF) << 5);
     insns[1] = 0xD65F03C0;
@@ -52,9 +61,9 @@ static void patchAll(void) {
     uintptr_t b = ufBase();
     if (!b) { note(@"no UnityFramework"); return; }
 
-    uintptr_t addrs[2] = { 0x47EDC28, 0x47EE08C };
+    uintptr_t addrs[3] = { 0x47EDC28, 0x47EE08C, 0x47EF9B4 };
     NSMutableString *r = [NSMutableString string];
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 3; i++) {
         uintptr_t a = b + addrs[i];
         uint32_t before = *(uint32_t *)a;
         BOOL ok = patchRet(a, 1);
@@ -95,14 +104,12 @@ static void build(void) {
     gStatus.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
     gStatus.textColor = UIColor.greenColor;
     gStatus.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
-    gStatus.text = @"waiting";
+    gStatus.text = gMsg;
     [gWin.rootViewController.view addSubview:gStatus];
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ patchAll(); });
 }
 
 __attribute__((constructor)) static void start(void) {
+    patchAll();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
 }
