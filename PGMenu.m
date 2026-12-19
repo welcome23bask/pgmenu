@@ -2,10 +2,12 @@
 #import <mach-o/dyld.h>
 #import <mach/mach.h>
 #import <sys/mman.h>
-#import <libkern/OSCacheControl.h>
+#import <dlfcn.h>
 #import <string.h>
 
-static NSString *gToken;
+static char *gTok;
+static void *gStr;
+static void *(*pStrNew)(const char *);
 static UIWindow *gWin;
 static UILabel *gStatus;
 static int gTries;
@@ -23,39 +25,30 @@ static void note(NSString *s) {
     dispatch_async(dispatch_get_main_queue(), ^{ if (gStatus) gStatus.text = s; });
 }
 
-static BOOL makeRWX(uintptr_t a) {
+static BOOL makeRW(uintptr_t a) {
     vm_size_t ps = vm_page_size;
     uintptr_t page = a & ~(uintptr_t)(ps - 1);
-    vm_protect(mach_task_self(), page, ps, TRUE,
-               VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE);
+    vm_protect(mach_task_self(), page, ps, TRUE, VM_PROT_READ | VM_PROT_WRITE);
     if (vm_protect(mach_task_self(), page, ps, FALSE,
-                   VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE) == KERN_SUCCESS)
-        return YES;
-    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) return YES;
+                   VM_PROT_READ | VM_PROT_WRITE) == KERN_SUCCESS) return YES;
+    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE) == 0) return YES;
     return NO;
 }
 
-static uintptr_t allocNear(uintptr_t target) {
-    vm_size_t ps = vm_page_size;
-    for (uintptr_t d = 0x100000; d < 0x7000000; d += 0x100000) {
-        for (int s = 0; s < 2; s++) {
-            void *hint = (void *)(s == 0 ? target - d : target + d);
-            void *p = mmap(hint, ps, PROT_READ | PROT_WRITE | PROT_EXEC,
-                           MAP_PRIVATE | MAP_ANON, -1, 0);
-            if (p == MAP_FAILED) continue;
-            int64_t diff = (int64_t)(uintptr_t)p - (int64_t)target;
-            if (diff > -0x7000000 && diff < 0x7000000) return (uintptr_t)p;
-            munmap(p, ps);
-        }
-    }
-    return 0;
+static void *stub(void *self) {
+    if (!gStr && pStrNew && gTok) gStr = pStrNew(gTok);
+    return gStr;
 }
 
 static void run(void) {
     NSString *p = [[NSBundle mainBundle] pathForResource:@"token" ofType:@"txt"];
-    gToken = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
-    gToken = [gToken stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (!gToken.length) { note(@"no token file"); return; }
+    NSString *t = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
+    t = [t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!t.length) { note(@"no token file"); return; }
+    gTok = strdup(t.UTF8String);
+
+    pStrNew = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "il2cpp_string_new");
+    if (!pStrNew) { note(@"no il2cpp_string_new"); return; }
 
     uintptr_t b = 0;
     for (uint32_t i = 0; i < _dyld_image_count(); i++) {
@@ -65,23 +58,14 @@ static void run(void) {
     }
     if (!b) { note(@"no UnityFramework"); return; }
 
-    uintptr_t target = b + 0x47EDC08;
-    uintptr_t cave = allocNear(target);
-    if (!cave) { note(@"no cave"); return; }
+    uintptr_t slot = b + 0xbb0ac38;
+    if (!makeRW(slot)) { note(@"slot rw fail"); return; }
 
-    uint32_t *c = (uint32_t *)cave;
-    c[0] = 0x58000040;
-    c[1] = 0xD65F03C0;
-    *(uintptr_t *)(cave + 8) = (uintptr_t)(__bridge void *)gToken;
-    sys_icache_invalidate((void *)cave, 16);
+    uint64_t before = *(uint64_t *)slot;
+    *(uint64_t *)slot = (uint64_t)(uintptr_t)stub | 0x1000000000000ULL;
 
-    if (!makeRWX(target)) { note(@"target rwx fail"); return; }
-
-    int64_t imm = ((int64_t)cave - (int64_t)target) / 4;
-    if (imm < -(1 << 25) || imm >= (1 << 25)) { note(@"range fail"); return; }
-    *(uint32_t *)target = 0x14000000 | (uint32_t)(imm & 0x03FFFFFF);
-    sys_icache_invalidate((void *)target, 4);
-    note([NSString stringWithFormat:@"hook ok cave %lx", (unsigned long)cave]);
+    note([NSString stringWithFormat:@"slot %lx %llx->%llx",
+          (unsigned long)slot, before, *(unsigned long long *)slot]);
 }
 
 static void build(void) {
@@ -97,11 +81,11 @@ static void build(void) {
     gWin.backgroundColor = UIColor.clearColor;
     gWin.rootViewController = [UIViewController new];
     [gWin makeKeyAndVisible];
-    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 80)];
+    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 90)];
     gStatus.numberOfLines = 0;
     gStatus.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
     gStatus.textColor = UIColor.greenColor;
-    gStatus.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    gStatus.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
     gStatus.text = @"...";
     [gWin.rootViewController.view addSubview:gStatus];
 }
