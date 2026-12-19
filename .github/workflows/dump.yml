@@ -29,8 +29,12 @@ jobs:
           META=$(find "$APP" -name global-metadata.dat | head -1)
           echo "binary: $BIN"
           echo "meta: $META"
-          DLL=$(find Il2CppDumper -name Il2CppDumper.dll -path '*Release*' | head -1)
+          DLL=$(find Il2CppDumper -name Il2CppDumper.dll -path '*bin/Release*' | head -1)
+          if [ -z "$DLL" ]; then
+            DLL=$(find Il2CppDumper -name Il2CppDumper.dll -not -path '*ref*' | head -1)
+          fi
           echo "dll: $DLL"
+          ls -la "$(dirname "$DLL")"
           dotnet "$DLL" "$APP/$BIN" "$META" out
       - name: find candidates
         run: |
