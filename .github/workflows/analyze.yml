@@ -8,15 +8,14 @@ jobs:
       - run: |
           python3 - <<'EOF'
           import re
-
-          data = bytearray()
-          for line in open("mod.hex"):
-              if ":" in line:
-                  line = line.split(":", 1)[1]
-              for h in re.findall(r'[0-9A-Fa-f]{2}', line):
-                  data.append(int(h, 16))
-          chars = bytes(data[0::2])
-          print("len", len(chars))
+          data = open("mod.hex", "rb").read()
+          print("bytes", len(data))
+          if data[1::2].count(0) > len(data) // 4:
+              chars = data[0::2]
+          else:
+              chars = bytes(int(h, 16) for h in re.findall(rb'[0-9A-Fa-f]{2}', data))
+          chars = bytes(c for c in chars if c not in (0x0A, 0x0D, 0x20))
+          print("chars", len(chars), chars[:24].hex())
 
           def score(s):
               return sum(1 for c in s if 32 <= c < 127) / max(1, len(s))
@@ -29,6 +28,6 @@ jobs:
               cands.append((score(b), "xor", k, b[:48]))
 
           cands.sort(reverse=True)
-          for sc, mode, k, head in cands[:10]:
-              print(f"{sc:.2f} {mode} {k:02x}  {head}")
+          for sc, m, k, h in cands[:10]:
+              print(f"{sc:.2f} {m} {k:02x}  {h}")
           EOF
