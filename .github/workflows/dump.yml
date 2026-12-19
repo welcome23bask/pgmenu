@@ -28,29 +28,29 @@ jobs:
       - name: dump
         run: |
           APP=$(ls -d "$PWD"/work/Payload/*.app)
-          FW="$APP/Frameworks/UnityFramework.framework"
-          BIN="$FW/UnityFramework"
+          BIN="$APP/Frameworks/UnityFramework.framework/UnityFramework"
           META=$(find "$APP" -name global-metadata.dat | head -1)
           DLL=$(find Il2CppDumper -name Il2CppDumper.dll -path '*bin/Release*' | head -1)
           OUTDIR="$(dirname "$DLL")"
-          echo "outdir: $OUTDIR"
           dotnet "$DLL" "$BIN" "$META" "$OUTDIR" > log.txt 2>&1 || true
-          head -5 log.txt
-          ls -la "$OUTDIR" | grep -E "dump.cs|script.json"
-      - name: candidates
+          echo "$OUTDIR" > outdir.txt
+          ls -la "$OUTDIR" | grep dump.cs
+      - name: region
         run: |
-          OUTDIR=$(dirname $(find Il2CppDumper -name Il2CppDumper.dll -path '*bin/Release*' | head -1))
-          wc -l "$OUTDIR/dump.cs"
-          echo "=== integrity ==="
-          grep -n -i -E "integrity|attest|verifydevice|deviceverify|securecheck|1412" "$OUTDIR/dump.cs" | head -60
-          echo "=== auth ==="
-          grep -n -i -E "authenticate|signin|playgames" "$OUTDIR/dump.cs" | head -40
+          OUTDIR=$(cat outdir.txt)
+          N=$(grep -n "PGCompany.DeviceAttestation" "$OUTDIR/dump.cs" | head -1 | cut -d: -f1)
+          echo "start line: $N"
+          sed -n "${N},$((N+350))p" "$OUTDIR/dump.cs"
       - name: addresses
         run: |
-          OUTDIR=$(dirname $(find Il2CppDumper -name Il2CppDumper.dll -path '*bin/Release*' | head -1))
-          NAMES=$(grep -i -E "integrity|attest|verifydevice|1412" "$OUTDIR/dump.cs" | grep -oE "[A-Za-z_][A-Za-z0-9_]*\(" | tr -d '(' | sort -u | head -30)
-          echo "candidates: $NAMES"
+          OUTDIR=$(cat outdir.txt)
+          N=$(grep -n "PGCompany.DeviceAttestation" "$OUTDIR/dump.cs" | head -1 | cut -d: -f1)
+          NAMES=$(sed -n "${N},$((N+350))p" "$OUTDIR/dump.cs" | grep -oE "[A-Za-z_][A-Za-z0-9_]*\(" | tr -d '(' | sort -u | head -40)
           for n in $NAMES; do grep -o "\"$n\":{[^}]*}" "$OUTDIR/script.json" | head -1; done
+      - name: literal
+        run: |
+          OUTDIR=$(cat outdir.txt)
+          grep -n -E "= 1412|1412;" "$OUTDIR/dump.cs" | head -20
       - uses: actions/upload-artifact@v4
         if: always()
         with:
