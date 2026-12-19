@@ -36,40 +36,37 @@ static void note(NSString *s) {
     });
 }
 
-static BOOL makeWritable(uintptr_t addr) {
+static NSString *makeWritable(uintptr_t addr) {
     vm_size_t ps = vm_page_size;
     vm_address_t page = addr & ~(uintptr_t)(ps - 1);
-    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) return YES;
-    if (vm_protect(mach_task_self(), page, ps, false,
-                   VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE | VM_PROT_COPY) == KERN_SUCCESS) return YES;
-    return NO;
+    kern_return_t kr;
+
+    kr = vm_protect(mach_task_self(), page, ps, TRUE,
+                    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE);
+    if (kr == KERN_SUCCESS) {
+        if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) == 0)
+            return @"max+mprot";
+        return @"max-only";
+    }
+    kr = vm_protect(mach_task_self(), page, ps, FALSE,
+                    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE | VM_PROT_COPY);
+    if (kr == KERN_SUCCESS) return @"copy";
+    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) return @"mprot";
+    return nil;
 }
 
 static void patch4(uintptr_t a, uint32_t insn) {
-    if (!makeWritable(a)) { note([NSString stringWithFormat:@"%lx prot", (unsigned long)a]); return; }
+    NSString *how = makeWritable(a);
+    if (!how) { note([NSString stringWithFormat:@"%lx FAIL", (unsigned long)a]); return; }
     *(uint32_t *)a = insn;
     sys_icache_invalidate((void *)a, 4);
-    note([NSString stringWithFormat:@"%lx 4b", (unsigned long)a]);
-}
-
-static void patch8(uintptr_t a) {
-    if (!makeWritable(a)) { note([NSString stringWithFormat:@"%lx prot", (unsigned long)a]); return; }
-    uint32_t insns[2] = { 0x52800020, 0xD65F03C0 };
-    memcpy((void *)a, insns, 8);
-    sys_icache_invalidate((void *)a, 8);
-    note([NSString stringWithFormat:@"%lx 8b", (unsigned long)a]);
+    note([NSString stringWithFormat:@"%lx %@", (unsigned long)a, how]);
 }
 
 static void early(void) {
     uintptr_t b = ufBase();
     if (!b) { note(@"no UnityFramework"); return; }
     patch4(b + 0x47EDC28, 0x52800020);
-}
-
-static void late(void) {
-    uintptr_t b = ufBase();
-    if (!b) return;
-    patch8(b + 0x47EE08C);
 }
 
 static void build(void) {
@@ -95,7 +92,7 @@ static void build(void) {
     b.layer.cornerRadius = 30;
     [b setTitle:@"PG" forState:UIControlStateNormal];
     [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    [b addAction:[UIAction actionWithHandler:^(UIAction *a){ early(); late(); }]
+    [b addAction:[UIAction actionWithHandler:^(UIAction *a){ early(); }]
         forControlEvents:UIControlEventTouchUpInside];
     [gWin.rootViewController.view addSubview:b];
 
@@ -109,10 +106,8 @@ static void build(void) {
 }
 
 __attribute__((constructor)) static void start(void) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ early(); });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(9 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ late(); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
 }
