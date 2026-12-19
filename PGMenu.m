@@ -36,37 +36,64 @@ static void note(NSString *s) {
     });
 }
 
-static NSString *makeWritable(uintptr_t addr) {
+static BOOL pageWritable(uintptr_t addr) {
     vm_size_t ps = vm_page_size;
     vm_address_t page = addr & ~(uintptr_t)(ps - 1);
-    kern_return_t kr;
-
-    kr = vm_protect(mach_task_self(), page, ps, TRUE,
-                    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE);
-    if (kr == KERN_SUCCESS) {
-        if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) == 0)
-            return @"max+mprot";
-        return @"max-only";
-    }
-    kr = vm_protect(mach_task_self(), page, ps, FALSE,
-                    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE | VM_PROT_COPY);
-    if (kr == KERN_SUCCESS) return @"copy";
-    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) return @"mprot";
-    return nil;
+    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) return YES;
+    if (vm_protect(mach_task_self(), page, ps, TRUE,
+                   VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE) == KERN_SUCCESS)
+        return mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) == 0;
+    if (vm_protect(mach_task_self(), page, ps, FALSE,
+                   VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE | VM_PROT_COPY) == KERN_SUCCESS)
+        return YES;
+    return NO;
 }
 
-static void patch4(uintptr_t a, uint32_t insn) {
-    NSString *how = makeWritable(a);
-    if (!how) { note([NSString stringWithFormat:@"%lx FAIL", (unsigned long)a]); return; }
-    *(uint32_t *)a = insn;
+static BOOL noThreadInside(uintptr_t a) {
+    thread_act_array_t th;
+    mach_msg_type_number_t c;
+    if (task_threads(mach_task_self(), &th, &c) != KERN_SUCCESS) return NO;
+    BOOL ok = YES;
+    for (mach_msg_type_number_t i = 0; i < c; i++) {
+        arm_thread_state64_t st;
+        mach_msg_type_number_t sc = ARM_THREAD_STATE64_COUNT;
+        if (thread_get_state(th[i], ARM_THREAD_STATE64, (thread_state_t)&st, &sc) == KERN_SUCCESS) {
+            uintptr_t pc = (uintptr_t)st.__pc;
+            if (pc >= a && pc < a + 0x40) { ok = NO; break; }
+        }
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)th, sizeof(thread_t) * c);
+    return ok;
+}
+
+static void writePatch(uintptr_t a) {
+    *(uint32_t *)a = 0x52800020;
     sys_icache_invalidate((void *)a, 4);
-    note([NSString stringWithFormat:@"%lx %@", (unsigned long)a, how]);
+    note([NSString stringWithFormat:@"%lx ok", (unsigned long)a]);
+}
+
+static uintptr_t gTarget;
+static int gWait;
+
+static void tryPatch(void) {
+    if (!gTarget) { note(@"no UnityFramework"); return; }
+    if (!noThreadInside(gTarget)) {
+        if (gWait++ < 400)
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.025 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ tryPatch(); });
+        else note(@"busy timeout");
+        return;
+    }
+    if (!pageWritable(gTarget)) { note(@"page ro"); return; }
+    writePatch(gTarget);
 }
 
 static void early(void) {
     uintptr_t b = ufBase();
     if (!b) { note(@"no UnityFramework"); return; }
-    patch4(b + 0x47EDC28, 0x52800020);
+    gTarget = b + 0x47EDC28;
+    gWait = 0;
+    tryPatch();
 }
 
 static void build(void) {
@@ -106,7 +133,7 @@ static void build(void) {
 }
 
 __attribute__((constructor)) static void start(void) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ early(); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
