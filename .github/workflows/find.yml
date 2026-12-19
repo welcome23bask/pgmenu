@@ -22,14 +22,12 @@ jobs:
           import struct, sys
           data = open(sys.argv[1], "rb").read()
           n = len(data) - 8
-          targets = {0x47EDC08: [], 0x47EDC28: [], 0x47EDEEC: []}
+          targets = {0x47EE13C: [], 0x47ED418: [], 0x47ED994: [], 0x47EDC08: []}
           for i in range(0, n, 8):
               v = struct.unpack_from("<Q", data, i)[0]
               low = v & 0x0000000FFFFFFFFF
-              if low in targets and len(targets[low]) < 12:
+              if low in targets and len(targets[low]) < 6:
                   targets[low].append((hex(i), hex(v)))
           for t, hits in targets.items():
-              print(hex(t), len(hits))
-              for off, raw in hits:
-                  print("   ", off, raw)
+              print(hex(t), len(hits), hits[:6])
           EOF
