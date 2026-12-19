@@ -2,6 +2,7 @@
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
 #import <mach/mach.h>
+#import <sys/mman.h>
 #import <libkern/OSCacheControl.h>
 #import <string.h>
 
@@ -31,15 +32,18 @@ static void note(NSString *s) {
     dispatch_async(dispatch_get_main_queue(), ^{ gStatus.text = s; });
 }
 
-static BOOL patchRet(uintptr_t addr, uint32_t val) {
+static BOOL makeWritable(uintptr_t addr) {
     vm_size_t ps = vm_page_size;
     vm_address_t page = addr & ~(uintptr_t)(ps - 1);
+    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) == 0)
+        return YES;
     kern_return_t kr = vm_protect(mach_task_self(), page, ps, false,
                                   VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE);
-    if (kr != KERN_SUCCESS) {
-        note([NSString stringWithFormat:@"protect fail %d", kr]);
-        return NO;
-    }
+    return kr == KERN_SUCCESS;
+}
+
+static BOOL patchRet(uintptr_t addr, uint32_t val) {
+    if (!makeWritable(addr)) { note([NSString stringWithFormat:@"prot fail %lx", (unsigned long)addr]); return NO; }
     uint32_t insns[2];
     insns[0] = 0x52800000 | ((val & 0xFFFF) << 5);
     insns[1] = 0xD65F03C0;
@@ -48,20 +52,22 @@ static BOOL patchRet(uintptr_t addr, uint32_t val) {
     return YES;
 }
 
-static uintptr_t gAddrs[3];
+static uintptr_t gAddrs[3] = { 0x47EDC28, 0x47EE08C, 0x47EF9B4 };
 static int gIdx;
 
-static void doOne(void) {
+static void step(void) {
     uintptr_t b = ufBase();
     if (!b) { note(@"no UnityFramework"); return; }
-    if (gIdx >= 3) { note(@"all 3 done"); return; }
-
+    if (gIdx >= 3) { note(@"all done"); return; }
     uintptr_t a = b + gAddrs[gIdx];
     uint32_t before = *(uint32_t *)a;
     BOOL ok = patchRet(a, 1);
-    note([NSString stringWithFormat:@"#%d %@ %lx was %08x", gIdx, ok ? @"ok" : @"fail",
+    note([NSString stringWithFormat:@"#%d %@ %lx %08x", gIdx, ok ? @"ok" : @"FAIL",
           (unsigned long)a, before]);
     gIdx++;
+    if (gIdx < 3)
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ step(); });
 }
 
 static void build(void) {
@@ -80,9 +86,6 @@ static void build(void) {
     [gWin makeKeyAndVisible];
 
     CGRect bnd = gWin.bounds;
-    gAddrs[0] = 0x47EDC28;
-    gAddrs[1] = 0x47EE08C;
-    gAddrs[2] = 0x47EF9B4;
 
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
     b.frame = CGRectMake(10, 150, 60, 60);
@@ -90,17 +93,20 @@ static void build(void) {
     b.layer.cornerRadius = 30;
     [b setTitle:@"PG" forState:UIControlStateNormal];
     [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    [b addAction:[UIAction actionWithHandler:^(UIAction *a){ doOne(); }]
+    [b addAction:[UIAction actionWithHandler:^(UIAction *a){ step(); }]
         forControlEvents:UIControlEventTouchUpInside];
     [gWin.rootViewController.view addSubview:b];
 
-    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 220, bnd.size.width - 20, 60)];
+    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 220, bnd.size.width - 20, 80)];
     gStatus.numberOfLines = 0;
     gStatus.backgroundColor = [UIColor colorWithWhite:0 alpha:0.8];
     gStatus.textColor = UIColor.greenColor;
     gStatus.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
-    gStatus.text = @"tap PG to patch one";
+    gStatus.text = @"auto...";
     [gWin.rootViewController.view addSubview:gStatus];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ step(); });
 }
 
 __attribute__((constructor)) static void start(void) {
