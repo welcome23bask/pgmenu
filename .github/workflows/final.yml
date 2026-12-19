@@ -17,30 +17,33 @@ jobs:
         run: |
           RUN=$(gh run list --workflow=library.yml --status=success --limit=1 --json databaseId -q '.[0].databaseId')
           gh run download "$RUN" -n PGMenu-library -D .
-          ls -la PGMenu.dylib
       - name: unpack
         run: |
           mkdir work
           cd work
           unzip -q ../*.ipa
           cd ..
-      - name: disk patch
+      - name: metadata patch
         run: |
-          BIN=$(ls -d work/Payload/*.app)/Frameworks/UnityFramework.framework/UnityFramework
-          python3 - "$BIN" <<'EOF'
+          META=$(find work -name global-metadata.dat | head -1)
+          echo "meta: $META"
+          python3 - "$META" <<'EOF'
           import sys
-          path = sys.argv[1]
-          TRUE = b"\x20\x00\x80\x52\xc0\x03\x5f\xd6"
-          ZERO = b"\x00\x00\x80\x52\xc0\x03\x5f\xd6"
-          patches = {
-              0x47EDC28: TRUE, 0x47EE08C: TRUE, 0x47EF9B4: TRUE,
-              0x47EE398: TRUE, 0x47ED8F4: TRUE, 0x47EF5D8: TRUE,
-              0x47EDEEC: ZERO,
-          }
-          for off, body in patches.items():
-              with open(path, "r+b") as f:
-                  f.seek(off); f.write(body)
-              print(hex(off), "patched")
+          p = sys.argv[1]
+          data = open(p, "rb").read()
+          needle = b"Unavailable\x00"
+          idxs = []
+          start = 0
+          while True:
+              i = data.find(needle, start)
+              if i < 0: break
+              idxs.append(i)
+              start = i + 1
+          print("found", len(idxs), "at", [hex(i) for i in idxs])
+          for i in idxs:
+              data = data[:i] + b"OK\x00" + data[i+3:]
+          open(p, "wb").write(data)
+          print("patched")
           EOF
       - name: token and dylib
         run: |
