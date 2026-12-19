@@ -1,0 +1,53 @@
+name: final
+on: [workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  final:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: get ipa
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download clean -p '*.ipa' -D .
+      - name: unpack
+        run: |
+          mkdir work
+          cd work
+          unzip -q ../*.ipa
+          cd ..
+      - name: disk patch
+        run: |
+          BIN=$(ls -d work/Payload/*.app)/Frameworks/UnityFramework.framework/UnityFramework
+          python3 - "$BIN" <<'EOF'
+          import sys
+          path = sys.argv[1]
+          TRUE = b"\x20\x00\x80\x52\xc0\x03\x5f\xd6"
+          ZERO = b"\x00\x00\x80\x52\xc0\x03\x5f\xd6"
+          patches = {
+              0x47EDC28: TRUE, 0x47EE08C: TRUE, 0x47EF9B4: TRUE,
+              0x47EE398: TRUE, 0x47ED8F4: TRUE, 0x47EF5D8: TRUE,
+              0x47EDEEC: ZERO,
+          }
+          for off, body in patches.items():
+              with open(path, "r+b") as f:
+                  f.seek(off); f.write(body)
+              print(hex(off), "patched")
+          EOF
+      - name: token and dylib
+        run: |
+          APP=$(ls -d work/Payload/*.app)
+          cp token.txt "$APP/token.txt"
+          cp PGMenu.dylib "$APP/Frameworks/PGMenu.dylib"
+          git clone https://github.com/Tyilo/insert_dylib
+          SRC=$(find insert_dylib -name 'main.*' | head -1)
+          clang -I"$(dirname "$SRC")" -framework Foundation -o insert_dylib_bin "$SRC"
+          BIN=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")
+          ./insert_dylib_bin --inplace --all-yes @executable_path/Frameworks/PGMenu.dylib "$APP/$BIN"
+      - name: pack
+        run: cd work && zip -qry ../final.ipa Payload
+      - name: publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create final-${{ github.run_number }} --title final-${{ github.run_number }} final.ipa
