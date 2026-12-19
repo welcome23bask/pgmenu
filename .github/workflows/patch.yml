@@ -23,8 +23,18 @@ jobs:
           python3 - "$BIN" <<'EOF'
           import sys
           path = sys.argv[1]
-          body = b"\x20\x00\x80\x52\xc0\x03\x5f\xd6"
-          for off in (0x47EDC28, 0x47EE08C, 0x47EF9B4):
+          TRUE = b"\x20\x00\x80\x52\xc0\x03\x5f\xd6"
+          ZERO = b"\x00\x00\x80\x52\xc0\x03\x5f\xd6"
+          patches = {
+              0x47EDC28: TRUE,
+              0x47EE08C: TRUE,
+              0x47EF9B4: TRUE,
+              0x47EE398: TRUE,
+              0x47ED8F4: TRUE,
+              0x47EF5D8: TRUE,
+              0x47EDEEC: ZERO,
+          }
+          for off, body in patches.items():
               with open(path, "r+b") as f:
                   f.seek(off)
                   old = f.read(4)
