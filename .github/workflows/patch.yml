@@ -1,0 +1,40 @@
+name: patch
+on: [workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: get ipa
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download clean -p '*.ipa' -D .
+      - name: unpack
+        run: |
+          mkdir work
+          cd work
+          unzip -q ../*.ipa
+          cd ..
+      - name: patch
+        run: |
+          BIN=$(ls -d work/Payload/*.app)/Frameworks/UnityFramework.framework/UnityFramework
+          python3 - "$BIN" <<'EOF'
+          import sys
+          path = sys.argv[1]
+          body = b"\x20\x00\x80\x52\xc0\x03\x5f\xd6"
+          for off in (0x47EDC28, 0x47EE08C, 0x47EF9B4):
+              with open(path, "r+b") as f:
+                  f.seek(off)
+                  old = f.read(4)
+                  f.seek(off)
+                  f.write(body)
+              print(hex(off), old.hex())
+          EOF
+      - name: pack
+        run: cd work && zip -qry ../patched.ipa Payload
+      - name: publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create patched-${{ github.run_number }} --title patched-${{ github.run_number }} patched.ipa
