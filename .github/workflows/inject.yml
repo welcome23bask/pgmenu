@@ -29,15 +29,23 @@ jobs:
             cp dd/Build/Products/Release/insert_dylib insert_dylib_bin
           fi
           ls -la insert_dylib_bin
-      - name: unpack and inject
+      - name: unpack
         run: |
+          echo "unzipping"
           mkdir work
           cd work
           unzip -q ../*.ipa
-          cd ..
+          echo "unzipped"
+          du -sh Payload
+      - name: inject
+        run: |
+          echo "injecting"
           APP=$(ls -d work/Payload/*.app)
           BIN=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")
-          ./insert_dylib_bin --inplace @executable_path/Frameworks/PGMenu.dylib "$APP/$BIN"
+          echo "binary: $BIN"
+          ls -la "$APP/$BIN"
+          ./insert_dylib_bin --inplace --all-yes @executable_path/Frameworks/PGMenu.dylib "$APP/$BIN"
+          echo "injected"
           cp PGMenu.dylib "$APP/Frameworks/"
       - name: verify
         run: |
@@ -45,7 +53,11 @@ jobs:
           BIN=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")
           otool -L "$APP/$BIN" | grep -i pgmenu
       - name: pack
-        run: cd work && zip -qry ../modded.ipa Payload
+        run: |
+          echo "packing"
+          cd work && zip -qry ../modded.ipa Payload
+          echo "packed"
+          ls -la ../modded.ipa
       - name: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
