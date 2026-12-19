@@ -10,10 +10,10 @@ jobs:
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 -dynamiclib -fobjc-arc \
             -framework UIKit -framework Foundation \
+            -Wl,-undefined,dynamic_lookup \
             -install_name @executable_path/Frameworks/PGMenu.dylib \
             -o PGMenu.dylib PGMenu.m
           ls -la PGMenu.dylib
-          otool -L PGMenu.dylib
       - uses: actions/upload-artifact@v4
         with:
           name: PGMenu-library
