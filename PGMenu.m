@@ -44,16 +44,20 @@ static void *gOld[3];
 static BOOL loadHook(void) {
     if (pHook) return YES;
     pHook = (HookFn)dlsym(RTLD_DEFAULT, "MSHookFunction");
-    if (!pHook) {
-        void *h = dlopen("@executable_path/Frameworks/CydiaSubstrate.framework/CydiaSubstrate", RTLD_NOW);
-        if (!h) h = dlopen("/usr/lib/libsubstrate.dylib", RTLD_NOW);
-        if (h) pHook = (HookFn)dlsym(h, "MSHookFunction");
-    }
-    return pHook != NULL;
+    if (pHook) return YES;
+
+    NSString *fw = [[[NSBundle mainBundle] bundlePath]
+        stringByAppendingPathComponent:@"Frameworks/CydiaSubstrate.framework/CydiaSubstrate"];
+    void *h = dlopen(fw.fileSystemRepresentation, RTLD_NOW);
+    if (!h) h = dlopen(fw.fileSystemRepresentation, RTLD_LAZY);
+    if (!h) { note([NSString stringWithFormat:@"dlopen failed: %s", dlerror()]); return NO; }
+    pHook = (HookFn)dlsym(h, "MSHookFunction");
+    if (!pHook) { note(@"dlsym failed"); return NO; }
+    return YES;
 }
 
 static void installHooks(void) {
-    if (!loadHook()) { note(@"NO MSHookFunction"); return; }
+    if (!loadHook()) return;
     uintptr_t b = ufBase();
     if (!b) { note(@"no UnityFramework"); return; }
 
