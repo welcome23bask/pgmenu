@@ -19,12 +19,7 @@ static UIWindowScene *activeScene(void) {
 
 static BOOL interesting(const char *n) {
     if (!n) return NO;
-    if (!strncmp(n, "GPG", 3) || !strncmp(n, "GMS", 3) ||
-        !strncmp(n, "GID", 3) || !strncmp(n, "GIP", 3) ||
-        !strncmp(n, "GUL", 3) || !strncmp(n, "GTM", 3) ||
-        !strncmp(n, "Google", 6)) return YES;
-    return strstr(n, "PlayGames") || strstr(n, "Integrity") ||
-           strstr(n, "SafetyNet");
+    return !strncmp(n, "GPG", 3) || !strncmp(n, "GUL", 3);
 }
 
 static void scan(void) {
@@ -38,10 +33,15 @@ static void scan(void) {
         const char *n = class_getName(classes[i]);
         if (!interesting(n)) continue;
         hits++;
-        [buf appendFormat:@"%s\n", n];
+        [buf appendFormat:@"== %s\n", n];
+        unsigned int mc = 0;
+        Method *ms = class_copyMethodList(classes[i], &mc);
+        for (unsigned int j = 0; j < mc; j++)
+            [buf appendFormat:@"   -%s\n", sel_getName(method_getName(ms[j]))];
+        free(ms);
     }
     free(classes);
-    gStatus.text = [NSString stringWithFormat:@"total %d, matched %d", count, hits];
+    gStatus.text = [NSString stringWithFormat:@"total %d, classes %d", count, hits];
     gOut.text = hits ? buf : @"no matches";
 }
 
@@ -89,7 +89,7 @@ static void build(void) {
     gOut = [[UITextView alloc] initWithFrame:CGRectMake(10, 132, bnd.size.width - 20, bnd.size.height - 150)];
     gOut.backgroundColor = UIColor.blackColor;
     gOut.textColor = UIColor.greenColor;
-    gOut.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    gOut.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
     gOut.editable = NO;
     [gPanel addSubview:gOut];
 }
