@@ -31,8 +31,9 @@ jobs:
           META=$(find "$APP" -name global-metadata.dat | head -1)
           DLL=$(find Il2CppDumper -name Il2CppDumper.dll -path '*bin/Release*' | head -1)
           echo "binary: $BIN"
-          echo "dll: $DLL"
-          dotnet "$DLL" "$APP/$BIN" "$META" out
+          dotnet "$DLL" "$APP/$BIN" "$META" out || true
+          echo "--- out ---"
+          ls -la out
       - name: find candidates
         run: |
           echo "=== counts ==="
