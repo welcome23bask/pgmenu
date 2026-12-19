@@ -32,18 +32,16 @@ static void note(NSString *s) {
     dispatch_async(dispatch_get_main_queue(), ^{ gStatus.text = s; });
 }
 
-static BOOL makeWritable(uintptr_t addr) {
+static BOOL patchRet(uintptr_t addr, uint32_t val) {
     vm_size_t ps = vm_page_size;
     vm_address_t page = addr & ~(uintptr_t)(ps - 1);
-    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) == 0)
-        return YES;
-    kern_return_t kr = vm_protect(mach_task_self(), page, ps, false,
-                                  VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE);
-    return kr == KERN_SUCCESS;
-}
-
-static BOOL patchRet(uintptr_t addr, uint32_t val) {
-    if (!makeWritable(addr)) { note([NSString stringWithFormat:@"prot fail %lx", (unsigned long)addr]); return NO; }
+    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        if (vm_protect(mach_task_self(), page, ps, false,
+                       VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE) != KERN_SUCCESS) {
+            note([NSString stringWithFormat:@"prot %lx", (unsigned long)addr]);
+            return NO;
+        }
+    }
     uint32_t insns[2];
     insns[0] = 0x52800000 | ((val & 0xFFFF) << 5);
     insns[1] = 0xD65F03C0;
@@ -52,22 +50,32 @@ static BOOL patchRet(uintptr_t addr, uint32_t val) {
     return YES;
 }
 
-static uintptr_t gAddrs[3] = { 0x47EDC28, 0x47EE08C, 0x47EF9B4 };
-static int gIdx;
-
-static void step(void) {
+static void patchAll(void) {
     uintptr_t b = ufBase();
     if (!b) { note(@"no UnityFramework"); return; }
-    if (gIdx >= 3) { note(@"all done"); return; }
-    uintptr_t a = b + gAddrs[gIdx];
-    uint32_t before = *(uint32_t *)a;
-    BOOL ok = patchRet(a, 1);
-    note([NSString stringWithFormat:@"#%d %@ %lx %08x", gIdx, ok ? @"ok" : @"FAIL",
-          (unsigned long)a, before]);
-    gIdx++;
-    if (gIdx < 3)
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ step(); });
+
+    thread_act_array_t threads;
+    mach_msg_type_number_t count;
+    task_suspend(mach_task_self());
+    task_threads(mach_task_self(), &threads, &count);
+    for (mach_msg_type_number_t i = 0; i < count; i++)
+        thread_suspend(threads[i]);
+
+    uintptr_t addrs[3] = { 0x47EDC28, 0x47EE08C, 0x47EF9B4 };
+    NSMutableString *r = [NSMutableString string];
+    for (int i = 0; i < 3; i++) {
+        uintptr_t a = b + addrs[i];
+        uint32_t before = *(uint32_t *)a;
+        BOOL ok = patchRet(a, 1);
+        [r appendFormat:@"#%d %@ %08x  ", i, ok ? @"ok" : @"FAIL", before];
+    }
+
+    for (mach_msg_type_number_t i = 0; i < count; i++)
+        thread_resume(threads[i]);
+    vm_deallocate(mach_task_self(), (vm_address_t)threads, sizeof(thread_t) * count);
+    task_resume(mach_task_self());
+
+    note(r);
 }
 
 static void build(void) {
@@ -93,7 +101,7 @@ static void build(void) {
     b.layer.cornerRadius = 30;
     [b setTitle:@"PG" forState:UIControlStateNormal];
     [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    [b addAction:[UIAction actionWithHandler:^(UIAction *a){ step(); }]
+    [b addAction:[UIAction actionWithHandler:^(UIAction *a){ patchAll(); }]
         forControlEvents:UIControlEventTouchUpInside];
     [gWin.rootViewController.view addSubview:b];
 
@@ -105,8 +113,8 @@ static void build(void) {
     gStatus.text = @"auto...";
     [gWin.rootViewController.view addSubview:gStatus];
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ step(); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ patchAll(); });
 }
 
 __attribute__((constructor)) static void start(void) {
