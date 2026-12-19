@@ -1,0 +1,47 @@
+name: dump
+on: [workflow_dispatch]
+jobs:
+  dump:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: get ipa
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download clean -p '*.ipa' -D .
+      - name: unpack
+        run: |
+          mkdir work
+          cd work
+          unzip -q ../*.ipa
+          cd ..
+          ls -d work/Payload/*.app
+      - name: get dumper
+        run: |
+          brew install dotnet
+          git clone --depth 1 https://github.com/Perfare/Il2CppDumper
+          cd Il2CppDumper
+          dotnet build -c Release
+      - name: dump
+        run: |
+          APP=$(ls -d work/Payload/*.app)
+          BIN=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")
+          META=$(find "$APP" -name global-metadata.dat | head -1)
+          echo "binary: $BIN"
+          echo "meta: $META"
+          DLL=$(find Il2CppDumper -name Il2CppDumper.dll -path '*Release*' | head -1)
+          echo "dll: $DLL"
+          dotnet "$DLL" "$APP/$BIN" "$META" out
+      - name: find candidates
+        run: |
+          echo "=== counts ==="
+          wc -l out/dump.cs
+          echo "=== matches ==="
+          grep -n -i -E "integrity|attest|verifydevice|deviceverify|securecheck|1412" out/dump.cs | head -60
+          echo "=== auth-ish ==="
+          grep -n -i -E "authenticate|signin|sign_in|playgames" out/dump.cs | head -40
+      - name: addresses
+        run: |
+          NAMES=$(grep -i -E "integrity|attest|verifydevice|1412" out/dump.cs | grep -oE "[A-Za-z_][A-Za-z0-9_]*\(" | tr -d '(' | sort -u | head -30)
+          echo "candidates: $NAMES"
+          for n in $NAMES; do grep -o "\"$n\":{[^}]*}" out/script.json | head -1; done
