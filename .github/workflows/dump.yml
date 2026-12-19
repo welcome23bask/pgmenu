@@ -29,14 +29,19 @@ jobs:
       - name: dump
         run: |
           APP=$(ls -d work/Payload/*.app)
-          BIN=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")
+          FW="$APP/Frameworks/UnityFramework.framework"
+          if [ -f "$FW/UnityFramework" ]; then
+            BIN="$FW/UnityFramework"
+          else
+            BIN="$APP/$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")"
+          fi
           META=$(find "$APP" -name global-metadata.dat | head -1)
           DLL=$(find Il2CppDumper -name Il2CppDumper.dll -path '*bin/Release*' | head -1)
           echo "binary: $BIN"
-          echo "dll: $DLL"
-          dotnet "$DLL" "$APP/$BIN" "$META" out > log.txt 2>&1 || true
-          echo "=== first 40 ==="
-          head -40 log.txt
+          echo "meta: $META"
+          dotnet "$DLL" "$BIN" "$META" out > log.txt 2>&1 || true
+          echo "=== first 30 ==="
+          head -30 log.txt
           echo "=== out ==="
           ls -la out || true
       - name: find candidates
