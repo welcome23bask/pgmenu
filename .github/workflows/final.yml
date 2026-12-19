@@ -11,6 +11,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release download clean -p '*.ipa' -D .
+      - name: get dylib
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RUN=$(gh run list --workflow=library.yml --status=success --limit=1 --json databaseId -q '.[0].databaseId')
+          gh run download "$RUN" -n PGMenu-library -D .
+          ls -la PGMenu.dylib
       - name: unpack
         run: |
           mkdir work
@@ -39,11 +46,8 @@ jobs:
         run: |
           APP=$(ls -d work/Payload/*.app)
           TOK=$(find "$GITHUB_WORKSPACE" -name 'token.t*' | head -1)
-          echo "token file: $TOK"
           cp "$TOK" "$APP/token.txt"
-          DYL=$(find "$GITHUB_WORKSPACE" -name PGMenu.dylib | head -1)
-          echo "dylib: $DYL"
-          cp "$DYL" "$APP/Frameworks/PGMenu.dylib"
+          cp PGMenu.dylib "$APP/Frameworks/PGMenu.dylib"
           git clone https://github.com/Tyilo/insert_dylib
           SRC=$(find insert_dylib -name 'main.*' | head -1)
           clang -I"$(dirname "$SRC")" -framework Foundation -o insert_dylib_bin "$SRC"
