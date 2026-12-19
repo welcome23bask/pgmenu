@@ -21,14 +21,15 @@ jobs:
           python3 - "$BIN" <<'EOF'
           import struct, sys
           data = open(sys.argv[1], "rb").read()
-          for target in (0x47EDC08, 0x47EDC28):
-              needle = struct.pack("<Q", target)
-              hits, i = [], 0
-              while True:
-                  i = data.find(needle, i)
-                  if i < 0:
-                      break
-                  hits.append(hex(i))
-                  i += 1
-              print(hex(target), "->", len(hits), hits[:20])
+          n = len(data) - 8
+          targets = {0x47EDC08: [], 0x47EDC28: [], 0x47EDEEC: []}
+          for i in range(0, n, 8):
+              v = struct.unpack_from("<Q", data, i)[0]
+              low = v & 0x0000000FFFFFFFFF
+              if low in targets and len(targets[low]) < 12:
+                  targets[low].append((hex(i), hex(v)))
+          for t, hits in targets.items():
+              print(hex(t), len(hits))
+              for off, raw in hits:
+                  print("   ", off, raw)
           EOF
