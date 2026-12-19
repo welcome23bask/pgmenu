@@ -27,34 +27,32 @@ jobs:
           dotnet build -c Release
       - name: dump
         run: |
-          OUT="$PWD/out"
           APP=$(ls -d "$PWD"/work/Payload/*.app)
           FW="$APP/Frameworks/UnityFramework.framework"
           BIN="$FW/UnityFramework"
           META=$(find "$APP" -name global-metadata.dat | head -1)
           DLL=$(find Il2CppDumper -name Il2CppDumper.dll -path '*bin/Release*' | head -1)
-          echo "pwd: $PWD"
-          echo "out: $OUT"
-          echo "binary: $BIN"
-          echo "meta: $META"
-          dotnet "$DLL" "$BIN" "$META" "$OUT" > log.txt 2>&1 || true
-          echo "=== first 20 ==="
-          head -20 log.txt
-          echo "=== find dump.cs ==="
-          find "$PWD" -name 'dump.cs' -o -name 'script.json' | head
-          echo "=== out ==="
-          ls -la "$OUT" || true
-      - name: find candidates
+          OUTDIR="$(dirname "$DLL")"
+          echo "outdir: $OUTDIR"
+          dotnet "$DLL" "$BIN" "$META" "$OUTDIR" > log.txt 2>&1 || true
+          head -5 log.txt
+          ls -la "$OUTDIR" | grep -E "dump.cs|script.json"
+      - name: candidates
         run: |
-          wc -l out/dump.cs || true
-          grep -n -i -E "integrity|attest|verifydevice|deviceverify|securecheck|1412" out/dump.cs | head -60 || true
+          OUTDIR=$(dirname $(find Il2CppDumper -name Il2CppDumper.dll -path '*bin/Release*' | head -1))
+          wc -l "$OUTDIR/dump.cs"
+          echo "=== integrity ==="
+          grep -n -i -E "integrity|attest|verifydevice|deviceverify|securecheck|1412" "$OUTDIR/dump.cs" | head -60
+          echo "=== auth ==="
+          grep -n -i -E "authenticate|signin|playgames" "$OUTDIR/dump.cs" | head -40
       - name: addresses
         run: |
-          NAMES=$(grep -i -E "integrity|attest|verifydevice|1412" out/dump.cs | grep -oE "[A-Za-z_][A-Za-z0-9_]*\(" | tr -d '(' | sort -u | head -30)
+          OUTDIR=$(dirname $(find Il2CppDumper -name Il2CppDumper.dll -path '*bin/Release*' | head -1))
+          NAMES=$(grep -i -E "integrity|attest|verifydevice|1412" "$OUTDIR/dump.cs" | grep -oE "[A-Za-z_][A-Za-z0-9_]*\(" | tr -d '(' | sort -u | head -30)
           echo "candidates: $NAMES"
-          for n in $NAMES; do grep -o "\"$n\":{[^}]*}" out/script.json | head -1; done
+          for n in $NAMES; do grep -o "\"$n\":{[^}]*}" "$OUTDIR/script.json" | head -1; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: dump-output
-          path: out/
+          path: Il2CppDumper/Il2CppDumper/bin/Release/net6.0/*.cs
