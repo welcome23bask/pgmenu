@@ -6,6 +6,7 @@
 static UIWindow *gWin;
 static UIView *gPanel;
 static UITextView *gOut;
+static UILabel *gStatus;
 
 static UIWindowScene *activeScene(void) {
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
@@ -16,12 +17,6 @@ static UIWindowScene *activeScene(void) {
     return nil;
 }
 
-static void out(NSString *s) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        gOut.text = [gOut.text stringByAppendingFormat:@"%@\n", s];
-    });
-}
-
 static BOOL interesting(const char *n) {
     if (!n) return NO;
     return !strncmp(n, "GPG", 3) || !strncmp(n, "GMS", 3) ||
@@ -29,22 +24,26 @@ static BOOL interesting(const char *n) {
 }
 
 static void scan(void) {
-    gOut.text = @"";
+    gStatus.text = @"scanning...";
+    NSMutableString *buf = [NSMutableString string];
     int count = objc_getClassList(NULL, 0);
     Class *classes = (Class *)malloc(sizeof(Class) * count);
     objc_getClassList(classes, count);
+    int hits = 0;
     for (int i = 0; i < count; i++) {
         const char *n = class_getName(classes[i]);
         if (!interesting(n)) continue;
-        out([NSString stringWithFormat:@"== %s", n]);
+        hits++;
+        [buf appendFormat:@"== %s\n", n];
         unsigned int mc = 0;
         Method *ms = class_copyMethodList(classes[i], &mc);
         for (unsigned int j = 0; j < mc; j++)
-            out([NSString stringWithFormat:@"   -%s", sel_getName(method_getName(ms[j]))]);
+            [buf appendFormat:@"   -%s\n", sel_getName(method_getName(ms[j]))];
         free(ms);
     }
     free(classes);
-    out(@"--- done ---");
+    gStatus.text = [NSString stringWithFormat:@"total %d, matched %d", count, hits];
+    gOut.text = hits ? buf : @"no matches";
 }
 
 static void build(void) {
@@ -56,6 +55,8 @@ static void build(void) {
     gWin.rootViewController = [UIViewController new];
     [gWin makeKeyAndVisible];
 
+    CGRect bnd = gWin.bounds;
+
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
     b.frame = CGRectMake(10, 150, 60, 60);
     b.backgroundColor = UIColor.redColor;
@@ -66,14 +67,19 @@ static void build(void) {
         forControlEvents:UIControlEventTouchUpInside];
     [gWin.rootViewController.view addSubview:b];
 
-    gPanel = [[UIView alloc] initWithFrame:CGRectMake(10, 220, 400, 560)];
-    gPanel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.92];
-    gPanel.layer.cornerRadius = 10;
+    gPanel = [[UIView alloc] initWithFrame:bnd];
+    gPanel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.88];
     gPanel.hidden = YES;
     [gWin.rootViewController.view addSubview:gPanel];
 
+    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 60, bnd.size.width - 20, 24)];
+    gStatus.text = @"ready";
+    gStatus.textColor = UIColor.yellowColor;
+    gStatus.font = [UIFont boldSystemFontOfSize:14];
+    [gPanel addSubview:gStatus];
+
     UIButton *s = [UIButton buttonWithType:UIButtonTypeSystem];
-    s.frame = CGRectMake(10, 10, 90, 34);
+    s.frame = CGRectMake(10, 90, 90, 34);
     [s setTitle:@"SCAN" forState:UIControlStateNormal];
     s.backgroundColor = [UIColor colorWithWhite:0.3 alpha:1];
     [s setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
@@ -81,7 +87,7 @@ static void build(void) {
         forControlEvents:UIControlEventTouchUpInside];
     [gPanel addSubview:s];
 
-    gOut = [[UITextView alloc] initWithFrame:CGRectMake(10, 52, 380, 498)];
+    gOut = [[UITextView alloc] initWithFrame:CGRectMake(10, 132, bnd.size.width - 20, bnd.size.height - 150)];
     gOut.backgroundColor = UIColor.blackColor;
     gOut.textColor = UIColor.greenColor;
     gOut.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
