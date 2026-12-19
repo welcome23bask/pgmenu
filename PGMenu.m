@@ -1,6 +1,5 @@
 #import <UIKit/UIKit.h>
 #import <mach-o/dyld.h>
-#import <mach-o/loader.h>
 #import <mach/mach.h>
 #import <sys/mman.h>
 #import <libkern/OSCacheControl.h>
@@ -36,39 +35,17 @@ static BOOL makeRWX(uintptr_t a) {
     return NO;
 }
 
-static uintptr_t findCave(void) {
-    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
-        const char *n = _dyld_get_image_name(i);
-        if (!n || !strstr(n, "UnityFramework")) continue;
-
-        const struct mach_header_64 *h =
-            (const struct mach_header_64 *)_dyld_get_image_header(i);
-        if (!h) return 0;
-        intptr_t slide = _dyld_get_image_vmaddr_slide(i);
-
-        uintptr_t textEnd = 0, lastSec = 0;
-        const uint8_t *p = (const uint8_t *)(h + 1);
-        for (uint32_t c = 0; c < h->ncmds; c++) {
-            const struct load_command *lc = (const struct load_command *)p;
-            if (lc->cmd == LC_SEGMENT_64) {
-                const struct segment_command_64 *s = (const struct segment_command_64 *)lc;
-                if (!strcmp(s->segname, "__TEXT")) {
-                    textEnd = (uintptr_t)(s->vmaddr + s->vmsize + slide);
-                    const struct section_64 *sec =
-                        (const struct section_64 *)((const uint8_t *)s + sizeof(*s));
-                    for (uint32_t k = 0; k < s->nsects; k++) {
-                        uintptr_t e = (uintptr_t)(sec[k].addr + sec[k].size + slide);
-                        if (e > lastSec) lastSec = e;
-                    }
-                }
-            }
-            p += lc->cmdsize;
-        }
-        if (!textEnd || textEnd <= lastSec + 16) continue;
-
-        for (uintptr_t a = (textEnd - 16) & ~(uintptr_t)3; a > lastSec; a -= 4) {
-            uint32_t *q = (uint32_t *)a;
-            if (q[0] == 0 && q[1] == 0 && q[2] == 0 && q[3] == 0) return a;
+static uintptr_t allocNear(uintptr_t target) {
+    vm_size_t ps = vm_page_size;
+    for (uintptr_t d = 0x100000; d < 0x7000000; d += 0x100000) {
+        for (int s = 0; s < 2; s++) {
+            void *hint = (void *)(s == 0 ? target - d : target + d);
+            void *p = mmap(hint, ps, PROT_READ | PROT_WRITE | PROT_EXEC,
+                           MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (p == MAP_FAILED) continue;
+            int64_t diff = (int64_t)(uintptr_t)p - (int64_t)target;
+            if (diff > -0x7000000 && diff < 0x7000000) return (uintptr_t)p;
+            munmap(p, ps);
         }
     }
     return 0;
@@ -88,9 +65,9 @@ static void run(void) {
     }
     if (!b) { note(@"no UnityFramework"); return; }
 
-    uintptr_t cave = findCave();
+    uintptr_t target = b + 0x47EDC08;
+    uintptr_t cave = allocNear(target);
     if (!cave) { note(@"no cave"); return; }
-    if (!makeRWX(cave)) { note(@"cave rwx fail"); return; }
 
     uint32_t *c = (uint32_t *)cave;
     c[0] = 0x58000040;
@@ -98,7 +75,6 @@ static void run(void) {
     *(uintptr_t *)(cave + 8) = (uintptr_t)(__bridge void *)gToken;
     sys_icache_invalidate((void *)cave, 16);
 
-    uintptr_t target = b + 0x47EDC08;
     if (!makeRWX(target)) { note(@"target rwx fail"); return; }
 
     int64_t imm = ((int64_t)cave - (int64_t)target) / 4;
