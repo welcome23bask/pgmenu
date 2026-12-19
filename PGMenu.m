@@ -5,10 +5,6 @@
 #import <libkern/OSCacheControl.h>
 #import <string.h>
 
-#ifndef MAP_FIXED_NOREPLACE
-#define MAP_FIXED_NOREPLACE 0x4000
-#endif
-
 static NSString *gToken;
 static uintptr_t gCave;
 static UIWindow *gWin;
@@ -37,37 +33,37 @@ static void note(NSString *s) {
     dispatch_async(dispatch_get_main_queue(), ^{ if (gStatus) gStatus.text = s; });
 }
 
-static uintptr_t allocNear(uintptr_t t) {
-    vm_size_t ps = vm_page_size;
-    for (uintptr_t d = 0x100000; d < 0x3000000; d += ps) {
-        void *p = mmap((void *)(t - d), ps, PROT_READ | PROT_WRITE | PROT_EXEC,
-                       MAP_PRIVATE | MAP_ANON | MAP_FIXED_NOREPLACE, -1, 0);
-        if (p != MAP_FAILED) return (uintptr_t)p;
-    }
-    for (uintptr_t d = 0x100000; d < 0x3000000; d += ps) {
-        void *p = mmap((void *)(t + d), ps, PROT_READ | PROT_WRITE | PROT_EXEC,
-                       MAP_PRIVATE | MAP_ANON | MAP_FIXED_NOREPLACE, -1, 0);
-        if (p != MAP_FAILED) return (uintptr_t)p;
+static uintptr_t findCave(uintptr_t t) {
+    for (uintptr_t d = 0x1000; d < 0x0800000; d += 4) {
+        uintptr_t cands[2] = { t - d, t + d };
+        for (int k = 0; k < 2; k++) {
+            uintptr_t a = cands[k];
+            uint32_t *p = (uint32_t *)a;
+            if (p[0] == 0 && p[1] == 0 && p[2] == 0 && p[3] == 0) return a;
+        }
     }
     return 0;
 }
 
 static BOOL hookString(uintptr_t target) {
     if (!gToken) return NO;
-    gCave = allocNear(target);
+    gCave = findCave(target);
     if (!gCave) return NO;
+
+    vm_size_t ps = vm_page_size;
+    uintptr_t cp = gCave & ~(uintptr_t)(ps - 1);
+    if (mprotect((void *)cp, ps, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return NO;
+
     uint32_t *c = (uint32_t *)gCave;
     c[0] = 0x58000040;
     c[1] = 0xD65F03C0;
     *(uintptr_t *)(gCave + 8) = (uintptr_t)(__bridge void *)gToken;
     sys_icache_invalidate((void *)gCave, 16);
 
-    vm_size_t ps = vm_page_size;
     uintptr_t page = target & ~(uintptr_t)(ps - 1);
     if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return NO;
 
     int64_t off = (int64_t)gCave - (int64_t)target;
-    if (off % 4) return NO;
     int64_t imm = off / 4;
     if (imm < -(1 << 25) || imm >= (1 << 25)) return NO;
     *(uint32_t *)target = 0x14000000 | (uint32_t)(imm & 0x03FFFFFF);
@@ -83,7 +79,7 @@ static void run(void) {
     uintptr_t b = ufBase();
     if (!b) { note(@"no UnityFramework"); return; }
     BOOL ok = hookString(b + 0x47EDC08);
-    note([NSString stringWithFormat:@"hook %@ cave %p", ok ? @"ok" : @"FAIL", (void *)gCave]);
+    note([NSString stringWithFormat:@"hook %@ cave %lx", ok ? @"ok" : @"FAIL", (unsigned long)gCave]);
 }
 
 static void build(void) {
