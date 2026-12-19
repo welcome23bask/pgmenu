@@ -10,6 +10,7 @@ static UIWindow *gWin;
 static UILabel *gStatus;
 static NSString *gMsg = @"init";
 static int gTries;
+static int gPoll;
 
 static UIWindowScene *activeScene(void) {
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
@@ -72,6 +73,14 @@ static void patchAll(void) {
     note(r);
 }
 
+static void poll(void) {
+    if (ufBase()) { patchAll(); return; }
+    if (gPoll++ < 300)
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ poll(); });
+    else note(@"never loaded");
+}
+
 static void build(void) {
     UIWindowScene *sc = activeScene();
     if (!sc) {
@@ -109,7 +118,9 @@ static void build(void) {
 }
 
 __attribute__((constructor)) static void start(void) {
-    patchAll();
+    poll();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ patchAll(); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
 }
