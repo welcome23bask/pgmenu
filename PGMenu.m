@@ -2,6 +2,7 @@
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
 #import <mach/mach.h>
+#import <dlfcn.h>
 
 static UIWindow *gWin;
 static UILabel *gStatus;
