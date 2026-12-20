@@ -1,10 +1,54 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <mach-o/dyld.h>
+#import <mach/mach.h>
 
 static UIWindow *gWin;
 static UILabel *gStatus;
-static int gTries, gHooked;
-static int gTokHits, gExpHits, gForceHits, gLimitedHits;
+static int gTries, gTokCalls, gStCalls;
+static char gTokBuf[8192];
+
+typedef void *(*str_new_t)(const char *);
+static str_new_t pStrNew;
+
+static void loadTok(void) {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *p = [docs stringByAppendingPathComponent:@"token.txt"];
+    NSString *t = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
+    if (!t.length)
+        t = [NSString stringWithContentsOfFile:[[NSBundle mainBundle] pathForResource:@"token" ofType:@"txt"]
+                                     encoding:NSUTF8StringEncoding error:nil];
+    t = [t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    gTokBuf[0] = 0;
+    if (t.length < sizeof(gTokBuf))
+        strcpy(gTokBuf, t.UTF8String);
+}
+
+static uintptr_t findUnity(void) {
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const char *n = _dyld_get_image_name(i);
+        if (n && strstr(n, "UnityFramework"))
+            return _dyld_get_image_vmaddr_slide(i);
+    }
+    return 0;
+}
+
+static void patchSlot(uintptr_t base, uintptr_t rva, void *fn) {
+    uintptr_t *slot = (uintptr_t *)(base + rva);
+    vm_protect(mach_task_self(), (vm_address_t)slot, sizeof(void *), false,
+               VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+    *slot = (uintptr_t)fn | 0x1000000000000ULL;
+}
+
+static void *tokStub(void *m) {
+    gTokCalls++;
+    return pStrNew(gTokBuf);
+}
+
+static long statusStub(void *m) {
+    gStCalls++;
+    return 1;
+}
 
 static UIWindowScene *activeScene(void) {
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
@@ -15,71 +59,24 @@ static UIWindowScene *activeScene(void) {
     return nil;
 }
 
-static NSString *loadTok(void) {
-    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    NSString *p = [docs stringByAppendingPathComponent:@"token.txt"];
-    NSString *t = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
-    if (!t.length) {
-        p = [[NSBundle mainBundle] pathForResource:@"token" ofType:@"txt"];
-        t = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
-    }
-    return [t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-}
-
-@interface PGRes : NSObject
-@end
-@implementation PGRes
-- (NSString *)token { return loadTok(); }
-- (NSError *)error { return nil; }
-- (NSDate *)expirationDate { return [NSDate dateWithTimeIntervalSinceNow:1700]; }
-@end
-
-static NSString *tokGet(id self, SEL _cmd) { gTokHits++; return loadTok(); }
-static NSDate *expGet(id self, SEL _cmd) {
-    gExpHits++;
-    return [NSDate dateWithTimeIntervalSinceNow:1700];
-}
-
-static void forceGet(id self, SEL _cmd, BOOL force, void (^completion)(id)) {
-    gForceHits++;
-    if (completion)
-        dispatch_async(dispatch_get_main_queue(), ^{ completion([PGRes new]); });
-}
-
-static void limitedGet(id self, SEL _cmd, void (^completion)(id)) {
-    gLimitedHits++;
-    if (completion)
-        dispatch_async(dispatch_get_main_queue(), ^{ completion([PGRes new]); });
-}
-
-static void hook(Class c, const char *sel, IMP imp) {
-    if (!c) return;
-    Method m = class_getInstanceMethod(c, sel_registerName(sel));
-    if (m) { method_setImplementation(m, imp); gHooked++; }
-}
-
 static void refresh(void) {
     if (!gStatus) return;
-    gStatus.text = [NSString stringWithFormat:@"hooked %d tok %lu | tk %d exp %d force %d lim %d",
-                    gHooked, (unsigned long)loadTok().length,
-                    gTokHits, gExpHits, gForceHits, gLimitedHits];
+    gStatus.text = [NSString stringWithFormat:@"tok %d st %d | %lu chars",
+                    gTokCalls, gStCalls, (unsigned long)strlen(gTokBuf)];
 }
 
 static void run(void) {
-    const char *classes[] = {"FIRAppCheckToken", "GACAppCheckToken",
-                             "GACAppCheckStoredToken", "FIRAppCheckTokenResult"};
-    for (int i = 0; i < 4; i++) {
-        Class c = objc_getClass(classes[i]);
-        hook(c, "token", (IMP)tokGet);
-        hook(c, "expirationDate", (IMP)expGet);
+    loadTok();
+    pStrNew = (str_new_t)dlsym(RTLD_DEFAULT, "il2cpp_string_new");
+    uintptr_t base = findUnity();
+    if (!base || !pStrNew) {
+        if (gStatus) gStatus.text = @"no base or no il2cpp";
+        return;
     }
-    Class ac = objc_getClass("FIRAppCheck");
-    hook(ac, "getTokenForcingRefresh:completion:", (IMP)forceGet);
-    hook(ac, "tokenForcingRefresh:completion:", (IMP)forceGet);
-    hook(ac, "limitedUseTokenWithCompletion:", (IMP)limitedGet);
+    patchSlot(base, 0xbbec688, (void *)tokStub);
+    patchSlot(base, 0xbbec690, (void *)statusStub);
     refresh();
-    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES
-                                    block:^(NSTimer *t) { refresh(); }];
+    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) { refresh(); }];
 }
 
 static void build(void) {
