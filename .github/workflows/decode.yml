@@ -1,0 +1,31 @@
+name: decode
+on: [workflow_dispatch]
+jobs:
+  d:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 - <<'EOF'
+          import base64, os
+
+          def dec(u):
+              p = u - 0x29
+              if p == 0x3F:
+                  return "_"
+              if 0x20 <= p <= 0x7E:
+                  return chr(p)
+              return "|%04x|" % u
+
+          for name in ("mod.b64", "official.b64"):
+              if not os.path.exists(name):
+                  continue
+              raw = base64.b64decode("".join(open(name).read().split()))
+              print("=" * 20, name, len(raw), "bytes")
+              print("hex head:", raw[:32].hex())
+              out = []
+              for i in range(0, len(raw) - 1, 2):
+                  out.append(dec(raw[i] | (raw[i + 1] << 8)))
+              print("".join(out))
+              print()
+          EOF
