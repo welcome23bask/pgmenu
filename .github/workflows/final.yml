@@ -51,6 +51,7 @@ jobs:
         run: |
           APP=$(ls -d work/Payload/*.app)
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion 2125473" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 26.17.2" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
       - name: token and dylib
