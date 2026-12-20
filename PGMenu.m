@@ -1,12 +1,10 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
-static NSString *gTok;
-static NSDate *gFuture;
 static UIWindow *gWin;
 static UILabel *gStatus;
-static int gTries;
-static int gHits;
+static int gTries, gHooked;
+static int gTokHits, gExpHits, gForceHits, gLimitedHits;
 
 static UIWindowScene *activeScene(void) {
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
@@ -15,10 +13,6 @@ static UIWindowScene *activeScene(void) {
             return (UIWindowScene *)s;
     }
     return nil;
-}
-
-static void note(NSString *s) {
-    dispatch_async(dispatch_get_main_queue(), ^{ if (gStatus) gStatus.text = s; });
 }
 
 static NSString *loadTok(void) {
@@ -32,37 +26,66 @@ static NSString *loadTok(void) {
     return [t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 }
 
-static NSString *tokGet(id self, SEL _cmd) {
-    NSString *t = loadTok();
-    if (t.length) gTok = t;
-    return gTok;
+@interface PGRes : NSObject
+@end
+@implementation PGRes
+- (NSString *)token { return loadTok(); }
+- (NSError *)error { return nil; }
+- (NSDate *)expirationDate { return [NSDate dateWithTimeIntervalSinceNow:1700]; }
+@end
+
+static NSString *tokGet(id self, SEL _cmd) { gTokHits++; return loadTok(); }
+static NSDate *expGet(id self, SEL _cmd) {
+    gExpHits++;
+    return [NSDate dateWithTimeIntervalSinceNow:1700];
 }
 
-static NSDate *expGet(id self, SEL _cmd) { return gFuture; }
+static void forceGet(id self, SEL _cmd, BOOL force, void (^completion)(id)) {
+    gForceHits++;
+    if (completion)
+        dispatch_async(dispatch_get_main_queue(), ^{ completion([PGRes new]); });
+}
 
-static void hookClass(const char *name) {
-    Class c = objc_getClass(name);
+static void limitedGet(id self, SEL _cmd, void (^completion)(id)) {
+    gLimitedHits++;
+    if (completion)
+        dispatch_async(dispatch_get_main_queue(), ^{ completion([PGRes new]); });
+}
+
+static void hook(Class c, const char *sel, IMP imp) {
     if (!c) return;
-    Method tm = class_getInstanceMethod(c, sel_registerName("token"));
-    if (tm) { method_setImplementation(tm, (IMP)tokGet); gHits++; }
-    Method em = class_getInstanceMethod(c, sel_registerName("expirationDate"));
-    if (em) { method_setImplementation(em, (IMP)expGet); gHits++; }
+    Method m = class_getInstanceMethod(c, sel_registerName(sel));
+    if (m) { method_setImplementation(m, imp); gHooked++; }
+}
+
+static void refresh(void) {
+    if (!gStatus) return;
+    gStatus.text = [NSString stringWithFormat:@"hooked %d tok %lu | tk %d exp %d force %d lim %d",
+                    gHooked, (unsigned long)loadTok().length,
+                    gTokHits, gExpHits, gForceHits, gLimitedHits];
 }
 
 static void run(void) {
-    gTok = loadTok();
-    gFuture = [NSDate dateWithTimeIntervalSinceNow:3000];
-    hookClass("FIRAppCheckToken");
-    hookClass("GACAppCheckToken");
-    hookClass("GACAppCheckStoredToken");
-    hookClass("FIRAppCheckTokenResult");
-    note([NSString stringWithFormat:@"hooked %d, tok %lu", gHits, (unsigned long)gTok.length]);
+    const char *classes[] = {"FIRAppCheckToken", "GACAppCheckToken",
+                             "GACAppCheckStoredToken", "FIRAppCheckTokenResult"};
+    for (int i = 0; i < 4; i++) {
+        Class c = objc_getClass(classes[i]);
+        hook(c, "token", (IMP)tokGet);
+        hook(c, "expirationDate", (IMP)expGet);
+    }
+    Class ac = objc_getClass("FIRAppCheck");
+    hook(ac, "getTokenForcingRefresh:completion:", (IMP)forceGet);
+    hook(ac, "tokenForcingRefresh:completion:", (IMP)forceGet);
+    hook(ac, "limitedUseTokenWithCompletion:", (IMP)limitedGet);
+    refresh();
+    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES
+                                    block:^(NSTimer *t) { refresh(); }];
 }
 
 static void build(void) {
     UIWindowScene *sc = activeScene();
     if (!sc) {
-        if (gTries++ < 40)
+        if (gTries++ < 60)
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{ build(); });
         return;
@@ -79,6 +102,7 @@ static void build(void) {
     gStatus.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
     gStatus.text = @"...";
     [gWin.rootViewController.view addSubview:gStatus];
+    refresh();
 }
 
 __attribute__((constructor)) static void start(void) {
