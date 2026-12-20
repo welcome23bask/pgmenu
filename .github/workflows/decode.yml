@@ -7,25 +7,43 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           python3 - <<'EOF'
-          import base64, os
+          import base64, os, re
 
-          def dec(u):
-              p = u - 0x29
-              if p == 0x3F:
-                  return "_"
-              if 0x20 <= p <= 0x7E:
-                  return chr(p)
-              return "|%04x|" % u
+          def load(name):
+              txt = open(name).read()
+              if re.search(r'^[0-9A-Fa-f]{6,}:', txt, re.M):
+                  data = bytearray()
+                  for line in txt.splitlines():
+                      if ':' not in line:
+                          continue
+                      for tok in line.split(':', 1)[1].split():
+                          if re.fullmatch(r'[0-9A-Fa-f]{2}', tok):
+                              data.append(int(tok, 16))
+                  return bytes(data)
+              return base64.b64decode("".join(txt.split()))
 
-          for name in ("mod.b64", "official.b64"):
+          def score(vals):
+              good = sum(1 for v in vals if 0x20 <= v <= 0x7E or v in (9, 10, 13))
+              return good / max(1, len(vals))
+
+          def show(vals):
+              return "".join(chr(v) if 0x20 <= v <= 0x7E else "." for v in vals)
+
+          for name in ("mod.b64", "official.b64", "mod.hex", "official.hex"):
               if not os.path.exists(name):
                   continue
-              raw = base64.b64decode("".join(open(name).read().split()))
-              print("=" * 20, name, len(raw), "bytes")
-              print("hex head:", raw[:32].hex())
-              out = []
-              for i in range(0, len(raw) - 1, 2):
-                  out.append(dec(raw[i] | (raw[i + 1] << 8)))
-              print("".join(out))
+              raw = load(name)
+              print("=" * 25, name, len(raw), "bytes")
+              units = [raw[i] | (raw[i+1] << 8) for i in range(0, len(raw)-1, 2)]
+              results = []
+              for k in range(0x400):
+                  results.append((score([(u-k) & 0xFFFF for u in units]), "sub", k,
+                                  [(u-k) & 0xFFFF for u in units]))
+                  results.append((score([u ^ k for u in units]), "xor", k,
+                                  [u ^ k for u in units]))
+              results.sort(key=lambda r: -r[0])
+              for s, mode, k, vals in results[:3]:
+                  print("--- %s 0x%x  score %.2f" % (mode, k, s))
+                  print(show(vals))
               print()
           EOF
