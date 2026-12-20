@@ -7,6 +7,7 @@
 static UIWindow *gWin;
 static UILabel *gStatus;
 static int gTries, gTokCalls, gStCalls, gInitCalls, gStrCalls;
+static int gPatched;
 static char gTokBuf[8192];
 
 typedef void *(*str_new_t)(const char *);
@@ -34,13 +35,11 @@ static uintptr_t findUnity(void) {
     return 0;
 }
 
-static uintptr_t patchSlot(uintptr_t base, uintptr_t rva, void *fn) {
+static void patchSlot(uintptr_t base, uintptr_t rva, void *fn) {
     uintptr_t *slot = (uintptr_t *)(base + rva);
-    uintptr_t orig = *slot & 0x0000000FFFFFFFFF;
     vm_protect(mach_task_self(), (vm_address_t)slot, sizeof(void *), false,
                VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
     *slot = (uintptr_t)fn | 0x1000000000000ULL;
-    return orig;
 }
 
 static void *tokStub(void *m) {
@@ -73,24 +72,25 @@ static UIWindowScene *activeScene(void) {
 
 static void refresh(void) {
     if (!gStatus) return;
-    gStatus.text = [NSString stringWithFormat:@"tok %d st %d init %d str %d",
-                    gTokCalls, gStCalls, gInitCalls, gStrCalls];
+    gStatus.text = [NSString stringWithFormat:@"p%d tok %d st %d init %d str %d",
+                    gPatched, gTokCalls, gStCalls, gInitCalls, gStrCalls];
 }
 
-static void run(void) {
-    loadTok();
-    pStrNew = (str_new_t)dlsym(RTLD_DEFAULT, "il2cpp_string_new");
+static void tryPatch(void) {
+    if (gPatched) return;
+    if (!pStrNew) pStrNew = (str_new_t)dlsym(RTLD_DEFAULT, "il2cpp_string_new");
     uintptr_t base = findUnity();
     if (!base || !pStrNew) {
-        if (gStatus) gStatus.text = @"no base or no il2cpp";
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC),
+                       dispatch_get_main_queue(), ^{ tryPatch(); });
         return;
     }
     patchSlot(base, 0xbbec688, (void *)tokStub);
     patchSlot(base, 0xbbec690, (void *)statusStub);
     patchSlot(base, 0xbbec6a8, (void *)initStub);
     patchSlot(base, 0xbbec6a0, (void *)strStub);
+    gPatched = 1;
     refresh();
-    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) { refresh(); }];
 }
 
 static void build(void) {
@@ -114,11 +114,12 @@ static void build(void) {
     gStatus.text = @"...";
     [gWin.rootViewController.view addSubview:gStatus];
     refresh();
+    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) { refresh(); }];
 }
 
 __attribute__((constructor)) static void start(void) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ run(); });
+    loadTok();
+    tryPatch();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
 }
