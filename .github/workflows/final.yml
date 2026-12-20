@@ -30,14 +30,14 @@ jobs:
           import sys
           path = sys.argv[1]
           ONE = b"\x20\x00\x80\x52\xc0\x03\x5f\xd6"
+          ZERO = b"\x00\x00\x80\x52\xc0\x03\x5f\xd6"
           patches = {
               0x482C758: ONE,
               0x482C7B0: ONE,
               0x482C940: ONE,
               0x482BE04: ONE,
               0x482C420: ONE,
-              0x482C5FC: ONE,
-              0x482C8C0: ONE,
+              0x482C8C0: ZERO,
           }
           for off, body in patches.items():
               with open(path, "r+b") as f:
