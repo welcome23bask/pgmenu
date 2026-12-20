@@ -22,8 +22,8 @@ jobs:
           import struct, sys
           data = open(sys.argv[1], "rb").read()
           n = len(data) - 8
-          targets = {0x482C82C: [], 0x482C8C0: [], 0x482C758: [],
-                     0x482C7B0: [], 0x482C940: [], 0x482C5FC: []}
+          targets = {0x482DC98: [], 0x482CC90: [], 0x482CD74: [],
+                     0x482CB10: [], 0x482C82C: []}
           for i in range(0, n, 8):
               v = struct.unpack_from("<Q", data, i)[0]
               low = v & 0x0000000FFFFFFFFF
