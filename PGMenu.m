@@ -6,7 +6,7 @@
 
 static UIWindow *gWin;
 static UILabel *gStatus;
-static int gTries, gTokCalls, gStCalls;
+static int gTries, gTokCalls, gStCalls, gInitCalls, gStrCalls;
 static char gTokBuf[8192];
 
 typedef void *(*str_new_t)(const char *);
@@ -34,11 +34,13 @@ static uintptr_t findUnity(void) {
     return 0;
 }
 
-static void patchSlot(uintptr_t base, uintptr_t rva, void *fn) {
+static uintptr_t patchSlot(uintptr_t base, uintptr_t rva, void *fn) {
     uintptr_t *slot = (uintptr_t *)(base + rva);
+    uintptr_t orig = *slot & 0x0000000FFFFFFFFF;
     vm_protect(mach_task_self(), (vm_address_t)slot, sizeof(void *), false,
                VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
     *slot = (uintptr_t)fn | 0x1000000000000ULL;
+    return orig;
 }
 
 static void *tokStub(void *m) {
@@ -49,6 +51,15 @@ static void *tokStub(void *m) {
 static long statusStub(void *m) {
     gStCalls++;
     return 1;
+}
+
+static void initStub(int v, void *m) {
+    gInitCalls++;
+}
+
+static void *strStub(void *m) {
+    gStrCalls++;
+    return NULL;
 }
 
 static UIWindowScene *activeScene(void) {
@@ -62,8 +73,8 @@ static UIWindowScene *activeScene(void) {
 
 static void refresh(void) {
     if (!gStatus) return;
-    gStatus.text = [NSString stringWithFormat:@"tok %d st %d | %lu chars",
-                    gTokCalls, gStCalls, (unsigned long)strlen(gTokBuf)];
+    gStatus.text = [NSString stringWithFormat:@"tok %d st %d init %d str %d",
+                    gTokCalls, gStCalls, gInitCalls, gStrCalls];
 }
 
 static void run(void) {
@@ -76,6 +87,8 @@ static void run(void) {
     }
     patchSlot(base, 0xbbec688, (void *)tokStub);
     patchSlot(base, 0xbbec690, (void *)statusStub);
+    patchSlot(base, 0xbbec6a8, (void *)initStub);
+    patchSlot(base, 0xbbec6a0, (void *)strStub);
     refresh();
     [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) { refresh(); }];
 }
