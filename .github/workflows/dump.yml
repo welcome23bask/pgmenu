@@ -54,16 +54,18 @@ jobs:
       - name: builder
         run: |
           OUTDIR=$(cat outdir.txt)
-          echo "=== app_check_status ==="
-          grep -n -B8 -A40 "app_check_status" "$OUTDIR/dump.cs" | head -120
-          echo "=== cpu_frequency ==="
-          grep -n -B8 -A40 "cpu_frequency" "$OUTDIR/dump.cs" | head -120
-          echo "=== id_seed ==="
-          grep -n -B8 -A40 "id_seed" "$OUTDIR/dump.cs" | head -120
-          echo "=== apk_sig / uniq_id ==="
-          grep -n -B6 -A30 -E "apk_sig|uniq_id" "$OUTDIR/dump.cs" | head -120
-          echo "=== script.json slots ==="
-          for n in app_check_status cpu_frequency id_seed apk_sig uniq_id; do grep -o "\"$n\":{[^}]*}" "$OUTDIR/script.json" | head -1; done
+          APP=$(ls -d "$PWD"/work/Payload/*.app)
+          META=$(find "$APP" -name global-metadata.dat | head -1)
+          echo "=== metadata string presence ==="
+          for s in app_check_status device_id cpu_cores auth_v2 apk_sig id_seed uniq_id; do printf "%s -> " "$s"; grep -a -c "$s" "$META" || true; done
+          echo "=== metadata byte offsets ==="
+          for s in auth_v2 app_check_status apk_sig uniq_id; do printf "%s @ " "$s"; grep -a -o -b "$s" "$META" | head -3 | tr '\n' ' '; echo; done
+          echo "=== dump.cs auth_v2 ==="
+          grep -n -B10 -A45 "auth_v2" "$OUTDIR/dump.cs" | head -160
+          echo "=== dump.cs device_id ==="
+          grep -n -B10 -A45 "device_id" "$OUTDIR/dump.cs" | head -160
+          echo "=== dump.cs cpu_cores ==="
+          grep -n -B10 -A45 "cpu_cores" "$OUTDIR/dump.cs" | head -160
       - uses: actions/upload-artifact@v4
         if: always()
         with:
