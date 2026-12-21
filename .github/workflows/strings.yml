@@ -1,0 +1,27 @@
+name: strings
+on: [workflow_dispatch]
+jobs:
+  strings:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: get ipa
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download clean -p '*.ipa' -D .
+      - name: unpack
+        run: |
+          mkdir work
+          cd work
+          unzip -q ../*.ipa
+          cd ..
+      - name: schema
+        run: |
+          APP=$(ls -d "$PWD"/work/Payload/*.app)
+          META=$(find "$APP" -name global-metadata.dat | head -1)
+          echo "=== block 1048100-1048700 ==="
+          dd if="$META" bs=1 skip=1048100 count=600 2>/dev/null | strings -n 2
+          echo "=== status words ==="
+          for s in unavailable Unavailable denied valid valid_ attested None; do printf "%s @ " "$s"; grep -a -o -b "$s" "$META" | head -6 | tr '\n' ' '; echo; done
+          echo "=== around app_check_status hits ==="
+          for o in 1048195 1048276 1048324; do echo "--- $o ---"; dd if="$META" bs=1 skip=$((o-40)) count=120 2>/dev/null | strings -n 2; done
