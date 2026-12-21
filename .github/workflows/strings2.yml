@@ -1,0 +1,27 @@
+name: strings2
+on: [workflow_dispatch]
+jobs:
+  strings2:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: get ipa
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download clean -p '*.ipa' -D .
+      - name: unpack
+        run: |
+          mkdir work
+          cd work
+          unzip -q ../*.ipa
+          cd ..
+      - name: enum
+        run: |
+          APP=$(ls -d "$PWD"/work/Payload/*.app)
+          META=$(find "$APP" -name global-metadata.dat | head -1)
+          echo "=== 455050-455450 ==="
+          dd if="$META" bs=1 skip=455050 count=400 2>/dev/null | strings -n 2
+          echo "=== 1060000-1060300 ==="
+          dd if="$META" bs=1 skip=1060000 count=300 2>/dev/null | strings -n 2
+          echo "=== 1048400-1048800 ==="
+          dd if="$META" bs=1 skip=1048400 count=400 2>/dev/null | strings -n 2
