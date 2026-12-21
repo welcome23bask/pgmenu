@@ -51,6 +51,19 @@ jobs:
         run: |
           OUTDIR=$(cat outdir.txt)
           grep -n -E "= 1412|1412;" "$OUTDIR/dump.cs" | head -20
+      - name: builder
+        run: |
+          OUTDIR=$(cat outdir.txt)
+          echo "=== app_check_status ==="
+          grep -n -B8 -A40 "app_check_status" "$OUTDIR/dump.cs" | head -120
+          echo "=== cpu_frequency ==="
+          grep -n -B8 -A40 "cpu_frequency" "$OUTDIR/dump.cs" | head -120
+          echo "=== id_seed ==="
+          grep -n -B8 -A40 "id_seed" "$OUTDIR/dump.cs" | head -120
+          echo "=== apk_sig / uniq_id ==="
+          grep -n -B6 -A30 -E "apk_sig|uniq_id" "$OUTDIR/dump.cs" | head -120
+          echo "=== script.json slots ==="
+          for n in app_check_status cpu_frequency id_seed apk_sig uniq_id; do grep -o "\"$n\":{[^}]*}" "$OUTDIR/script.json" | head -1; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
