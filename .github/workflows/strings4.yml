@@ -8,12 +8,15 @@ jobs:
       - name: get ipa
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release download clean -p '*.ipa' -D .
+        run: |
+          gh release view clean
+          gh release download clean -D . --clobber
+          ls -la
       - name: unpack
         run: |
           mkdir work
           cd work
-          unzip -q *.ipa
+          unzip -q ../*.ipa
           cd ..
       - name: attest
         run: |
