@@ -54,34 +54,36 @@ jobs:
           echo "metadata: $META"
           python3 - "$META" <<'PY'
           import sys, struct
+          from collections import Counter
           p=sys.argv[1]; d=bytearray(open(p,'rb').read())
-          print('sanity:', hex(struct.unpack_from('<I',d,0)[0]))
-          print('version:', struct.unpack_from('<I',d,4)[0])
-          base=struct.unpack_from('<I',d,16)[0]
-          print('literal data offset:', base)
-          if not (0 < base < len(d)): sys.exit(1)
           occ=[]; i=0
           while True:
               i=d.find(b'unavailable',i)
               if i<0: break
               occ.append(i); i+=1
           print('occurrences:', len(occ))
-          cands=[]; j=0; pat=b'\x0b\x00\x00\x00'
+          if not occ: sys.exit(1)
+          byidx={}; j=0; pat=b'\x0b\x00\x00\x00'
           while True:
               j=d.find(pat,j)
               if j<0: break
-              cands.append((j,struct.unpack_from('<I',d,j+4)[0])); j+=1
-          idx={v for _,v in cands}
+              byidx.setdefault(struct.unpack_from('<I',d,j+4)[0], []).append(j); j+=1
+          print('length-11 entries:', sum(len(v) for v in byidx.values()))
+          cnt=Counter()
+          for o in occ:
+              for v in byidx:
+                  B=o-v
+                  if B>0: cnt[B]+=1
+          if not cnt: sys.exit(1)
+          for B,sc in cnt.most_common(4):
+              print('base', B, 'resolves', sc)
+          best=cnt.most_common(1)[0][0]
           done=0
           for o in occ:
-              di=o-base
-              if di in idx:
-                  for jj,vv in cands:
-                      if vv==di:
-                          d[jj:jj+4]=struct.pack('<I',5)
-                          d[o:o+11]=b'valid      '
-                          done+=1
-                          break
+              for jj in byidx.get(o-best, []):
+                  d[jj:jj+4]=struct.pack('<I',5)
+                  d[o:o+11]=b'valid      '
+                  done+=1
           open(p,'wb').write(d)
           print('patched:', done)
           if done==0: sys.exit(1)
