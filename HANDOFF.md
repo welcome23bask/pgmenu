@@ -1,12 +1,18 @@
 ## Rule
-Warn at ~320k characters. At 400k, stop and tell the user to start a new chat.
-Keep this file current at every milestone. One instruction at a time. Whole-file pastes only.
+- Warn at ~320k characters. At 400k, stop and tell the user to start a new chat.
+- Keep this file current at every milestone.
+- Always send whole files, never fragments or diffs.
+- Always give steps as a numbered list, one action each, very simple.
+- Always include a direct clickable link for any navigation step.
+- "ok" = nothing done, "k" = step complete.
+- One instruction at a time.
 
 ## Status
 Diagnostic stage. No active patch. final.yml clean, metadata patch reverted.
 
 ## Links
 - Repo: https://github.com/welcome23bask/pgmenu
+- Edit this file: https://github.com/welcome23bask/pgmenu/edit/main/HANDOFF.md
 - Working competitor build (26.17.2, VIP, App+ only): https://app.iosgods.com/store/appdetails/9385-pixel-gun-3d-online-shooter-ios-mod-ipa
 - Its release topic, carries the "does not work with Sideloadly" note: https://iosgods.com/topic/226286-pixel-gun-3d-online-shooter-9-cheats-aimbot-26172/
 - Older stale topic (23.6.1, "no longer working"): https://iosgods.com/topic/174463-pixel-gun-3d-online-shooter-v2361-16-cheats/
