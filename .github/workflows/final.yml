@@ -63,43 +63,49 @@ jobs:
                   if i<0: return r
                   r.append(i); i+=1
 
-          apks=allof(b'apk_sig')
-          occs=allof(b'unavailable')
-          print('apk_sig at', apks)
-          print('unavailable occurrences', len(occs))
-          if not apks or not occs: sys.exit(1)
+          unav=allof(b'Unavailable')
+          den=allof(b'Denied')
+          none=allof(b'None')
+          print('Unavailable at', unav)
+          print('Denied at', len(den), 'None at', len(none))
+          if not unav or not den: sys.exit(1)
+
+          best=None
+          for o in unav:
+              for x in den+none:
+                  dist=abs(o-x)
+                  if dist<600 and (best is None or dist<best[1]):
+                      best=(o,dist,x)
+          if best is None:
+              print('no adjacency'); sys.exit(1)
+          o,dist,x=best
+          print('chosen', o, 'near', x, 'dist', dist)
 
           def entries(n):
               out={}
-              pat=struct.pack('<I',n)
-              for j in allof(pat):
+              for j in allof(struct.pack('<I',n)):
                   out.setdefault(struct.unpack_from('<I',d,j+4)[0],[]).append(j)
               return out
 
-          e11=entries(11); e6=entries(6)
-          print('len11', sum(len(v) for v in e11.values()), 'len6', sum(len(v) for v in e6.values()))
+          e9=entries(9)
+          e11=entries(11)
+          print('len9', sum(len(v) for v in e9.values()), 'len11', sum(len(v) for v in e11.values()))
 
-          best=None
-          for A in apks:
-              for v6 in e6:
-                  base=A-v6
-                  if base<=0: continue
-                  for o in occs:
-                      di=o-base
-                      if di in e11 and abs(o-A)<2000:
-                          if best is None or abs(o-A)<abs(best[0]-A):
-                              best=(o,base)
-          if best is None:
-              print('no adjacency match'); sys.exit(1)
-          o,base=best
-          print('chosen literal at', o, 'base', base, 'apk at', apks[0])
-
-          for jj in e11[o-base]:
-              d[jj:jj+4]=struct.pack('<I',5)
-              break
-          d[o:o+11]=b'valid      '
+          # try to find base via the Denied literal (len 6) at x
+          hit=False
+          if d[x:x+6]==b'Denied':
+              for v6 in entries(6):
+                  base=x-v6
+                  if base>0 and (o-base) in e9:
+                      for jj in e9[o-base]:
+                          d[jj:jj+4]=struct.pack('<I',5); break
+                      d[o:o+9]=b'Valid    '
+                      print('patched via base', base); hit=True
+                      break
+          if not hit:
+              d[o:o+9]=b'Valid    '
+              print('text patched, length left 9')
           open(p,'wb').write(d)
-          print('patched 1 at', o)
           PY
       - name: pack
         run: cd work && zip -qry ../final.ipa Payload
