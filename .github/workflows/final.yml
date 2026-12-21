@@ -47,6 +47,29 @@ jobs:
           clang -I"$(dirname "$SRC")" -framework Foundation -o insert_dylib_bin "$SRC"
           BIN=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")
           ./insert_dylib_bin --inplace --all-yes @executable_path/Frameworks/PGMenu.dylib "$APP/$BIN"
+      - name: patch status literal
+        run: |
+          APP=$(ls -d "$PWD"/work/Payload/*.app)
+          META=$(find "$APP" -name global-metadata.dat | head -1)
+          echo "metadata: $META"
+          python3 - "$META" <<'PY'
+          import sys
+          p=sys.argv[1]
+          d=bytearray(open(p,'rb').read())
+          hits=[]
+          i=0
+          while True:
+              i=d.find(b'unavailable',i)
+              if i<0: break
+              if i>=4 and d[i-4:i]==b'\x0b\x00\x00\x00':
+                  d[i-4:i]=b'\x05\x00\x00\x00'
+                  d[i:i+11]=b'valid      '
+                  hits.append(i)
+              i+=1
+          open(p,'wb').write(d)
+          print("patched literals:", hits)
+          PY
+          grep -a -c "valid      " "$META" || true
       - name: pack
         run: cd work && zip -qry ../final.ipa Payload
       - name: publish
