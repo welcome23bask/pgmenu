@@ -53,23 +53,37 @@ jobs:
           META=$(find "$APP" -name global-metadata.dat | head -1)
           echo "metadata: $META"
           python3 - "$META" <<'PY'
-          import sys
-          p=sys.argv[1]
-          d=bytearray(open(p,'rb').read())
-          hits=[]
-          i=0
+          import sys, struct
+          p=sys.argv[1]; d=bytearray(open(p,'rb').read())
+          occ=[]; i=0
           while True:
               i=d.find(b'unavailable',i)
               if i<0: break
-              if i>=4 and d[i-4:i]==b'\x0b\x00\x00\x00':
-                  d[i-4:i]=b'\x05\x00\x00\x00'
-                  d[i:i+11]=b'valid      '
-                  hits.append(i)
-              i+=1
+              occ.append(i); i+=1
+          print('occurrences:',occ)
+          if not occ: sys.exit(0)
+          cands=[]; j=0; pat=b'\x0b\x00\x00\x00'
+          while True:
+              j=d.find(pat,j)
+              if j<0: break
+              cands.append((j,struct.unpack_from('<I',d,j+4)[0])); j+=1
+          print('length-11 entries:',len(cands))
+          best=None
+          for j,v in cands:
+              B=occ[0]-v
+              if B<0: continue
+              if all(any(vv==(o-B) for jj,vv in cands) for o in occ):
+                  best=B; break
+          print('base:',best)
+          if best is None: sys.exit(1)
+          for o in occ:
+              for jj,vv in cands:
+                  if vv==o-best:
+                      d[jj:jj+4]=struct.pack('<I',5); break
+              d[o:o+11]=b'valid      '
           open(p,'wb').write(d)
-          print("patched literals:", hits)
+          print('patched:',len(occ))
           PY
-          grep -a -c "valid      " "$META" || true
       - name: pack
         run: cd work && zip -qry ../final.ipa Payload
       - name: publish
