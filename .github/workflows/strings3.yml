@@ -1,0 +1,31 @@
+name: strings3
+on: [workflow_dispatch]
+jobs:
+  strings3:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: get ipa
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download clean -p '*.ipa' -D .
+      - name: unpack
+        run: |
+          mkdir work
+          cd work
+          unzip -q ../*.ipa
+          cd ..
+      - name: siblings
+        run: |
+          APP=$(ls -d "$PWD"/work/Payload/*.app)
+          META=$(find "$APP" -name global-metadata.dat | head -1)
+          echo "########## lowercase unavailable ##########"
+          for o in 290355 734672 751019 872344 873661 975265; do
+            echo "=== $o ==="
+            dd if="$META" bs=1 skip=$((o-160)) count=340 2>/dev/null | strings -n 2
+          done
+          echo "########## capitalised Unavailable ##########"
+          for o in 465126 488960 942170 992983 996338 1026292; do
+            echo "=== $o ==="
+            dd if="$META" bs=1 skip=$((o-160)) count=340 2>/dev/null | strings -n 2
+          done
