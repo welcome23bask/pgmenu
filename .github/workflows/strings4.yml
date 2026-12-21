@@ -1,0 +1,27 @@
+name: strings4
+on: [workflow_dispatch]
+jobs:
+  strings4:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: get ipa
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download clean -p '*.ipa' -D .
+      - name: unpack
+        run: |
+          mkdir work
+          cd work
+          unzip -q *.ipa
+          cd ..
+      - name: attest
+        run: |
+          APP=$(ls -d "$PWD"/work/Payload/*.app)
+          META=$(find "$APP" -name global-metadata.dat | head -1)
+          echo "=== AttestationServiceBase offsets ==="
+          grep -a -o -b "AttestationServiceBase" "$META" | head -20
+          echo "=== 1026100-1027000 ==="
+          dd if="$META" bs=1 skip=1026100 count=900 2>/dev/null | strings -n 2
+          echo "=== Fail members ==="
+          grep -a -o -b "FailUnavailable\|FailDenied\|FailNone\|FailSuccess" "$META" | head -20
