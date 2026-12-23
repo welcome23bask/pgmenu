@@ -198,7 +198,7 @@ static void refresh(void) {
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v19 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v20 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
         NSString *b = [NSString stringWithFormat:@"hit %d len %d swap %d patched %d resp %d",
                        h, l, sw, po, rs];
@@ -292,11 +292,9 @@ static NSData *parseAndPatch(NSData *in, uint8_t k8, uint8_t hi, NSUInteger *out
         if ([keys[i] isEqualToString:@"app_check_status"])
             vals[i] = @"unavailable";
         if ([keys[i] isEqualToString:@"hash"])
-            vals[i] = @"9120219b-2580-44ac-b9d7-79c4c847de0d";
+            vals[i] = @"11111111-2222-3333-4444-555555555555";
         if ([keys[i] isEqualToString:@"uniq_id"])
-            vals[i] = @"332489474";
-        if ([keys[i] isEqualToString:@"device_id"])
-            vals[i] = @"9D66083C-576E-449C-A565-80604FD24211";
+            vals[i] = @"123456789";
     }
 
     NSMutableData *out = [NSMutableData data];
@@ -352,9 +350,8 @@ static void note(NSURLRequest *req, NSData *body, char path) {
     const uint8_t *p = b.bytes;
     for (NSUInteger i = 0; i < b.length; i++) [hex appendFormat:@"%02x", p[i]];
     if (hex.length) gLastHex = [hex copy];
-    NSString *head = [hex substringToIndex:MIN((NSUInteger)32, hex.length)];
-    logLine([NSString stringWithFormat:@"hit %d path=%c len=%lu hdrs=%@",
-             gHits, path, (unsigned long)b.length, req.allHTTPHeaderFields]);
+    logLine([NSString stringWithFormat:@"hit %d path=%c len=%lu",
+             gHits, path, (unsigned long)b.length]);
     refresh();
 }
 
