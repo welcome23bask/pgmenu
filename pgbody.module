@@ -2,7 +2,7 @@
 #!desc=test
 
 [Script]
-http-request auth_v2 script-path=https://raw.githubusercontent.com/welcome23bask/pgmenu/main/pgbody.js?v=9, timeout=30
+http-request pixelgun3dserver script-path=https://raw.githubusercontent.com/welcome23bask/pgmenu/main/pgbody.js?v=10, timeout=30
 
 [MITM]
 hostname = server-v2.pixelgun3dserver.com
