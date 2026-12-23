@@ -147,7 +147,7 @@ static void refresh(void) {
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v14 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v15 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
         NSString *b = [NSString stringWithFormat:@"hit %d len %d swap %d patched %d",
                        h, l, sw, po];
@@ -240,6 +240,10 @@ static NSData *parseAndPatch(NSData *in, uint8_t k8, uint8_t hi, NSUInteger *out
     for (NSUInteger i = 0; i < keys.count; i++) {
         if ([keys[i] isEqualToString:@"app_check_status"])
             vals[i] = @"unavailable";
+        if ([keys[i] isEqualToString:@"hash"])
+            vals[i] = @"";
+        if ([keys[i] isEqualToString:@"uniq_id"])
+            vals[i] = @"";
     }
 
     NSMutableData *out = [NSMutableData data];
