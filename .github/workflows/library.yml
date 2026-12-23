@@ -2,13 +2,23 @@ name: library
 on: [push, workflow_dispatch]
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+      - name: sdk
+        run: |
+          git clone --depth 1 https://github.com/theos/sdks /tmp/sdks
+          ls /tmp/sdks
       - name: build
         run: |
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 -dynamiclib -fobjc-arc \
+          SDK=$(ls -d /tmp/sdks/iPhoneOS*.sdk | head -1)
+          echo "using $SDK"
+          clang -target arm64-apple-ios15.0 -isysroot "$SDK" \
+            -fobjc-arc -dynamiclib -fuse-ld=lld \
             -framework UIKit -framework Foundation \
             -Wl,-undefined,dynamic_lookup \
             -install_name @executable_path/Frameworks/PGMenu.dylib \
