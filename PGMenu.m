@@ -92,8 +92,8 @@ static void logLine(NSString *s) {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSString *p = [docs stringByAppendingPathComponent:@"hook.log"];
     NSString *old = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil] ?: @"";
-    if (old.length > 6000)
-        old = [old substringFromIndex:old.length - 6000];
+    if (old.length > 8000)
+        old = [old substringFromIndex:old.length - 8000];
     [[old stringByAppendingFormat:@"%@\n", s] writeToFile:p atomically:YES
                                                 encoding:NSUTF8StringEncoding error:nil];
 }
@@ -102,7 +102,7 @@ static void logResp(NSData *d, NSURLResponse *r) {
     NSInteger code = [(NSHTTPURLResponse *)r statusCode];
     NSMutableString *hx = [NSMutableString string];
     const uint8_t *p = d.bytes;
-    NSUInteger n = MIN((NSUInteger)120, d.length);
+    NSUInteger n = MIN((NSUInteger)300, d.length);
     for (NSUInteger i = 0; i < n; i++) [hx appendFormat:@"%02x", p[i]];
     gResps++;
     logLine([NSString stringWithFormat:@"resp %ld len=%lu head=%@",
@@ -198,7 +198,7 @@ static void refresh(void) {
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v18 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v19 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
         NSString *b = [NSString stringWithFormat:@"hit %d len %d swap %d patched %d resp %d",
                        h, l, sw, po, rs];
@@ -353,8 +353,8 @@ static void note(NSURLRequest *req, NSData *body, char path) {
     for (NSUInteger i = 0; i < b.length; i++) [hex appendFormat:@"%02x", p[i]];
     if (hex.length) gLastHex = [hex copy];
     NSString *head = [hex substringToIndex:MIN((NSUInteger)32, hex.length)];
-    logLine([NSString stringWithFormat:@"hit %d path=%c len=%lu nil=%d head=%@",
-             gHits, path, (unsigned long)b.length, b == nil, head]);
+    logLine([NSString stringWithFormat:@"hit %d path=%c len=%lu hdrs=%@",
+             gHits, path, (unsigned long)b.length, req.allHTTPHeaderFields]);
     refresh();
 }
 
