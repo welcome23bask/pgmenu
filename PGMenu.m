@@ -128,10 +128,32 @@ static NSData *parseHex(NSString *h) {
     return [d copy];
 }
 
+static BOOL looksHex(NSString *s) {
+    if (s.length < 100) return NO;
+    NSUInteger n = MIN(s.length, (NSUInteger)400);
+    for (NSUInteger i = 0; i < n; i++) {
+        unichar c = [s characterAtIndex:i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+              (c >= 'A' && c <= 'F') || c == '\n' || c == '\r' || c == ' '))
+            return NO;
+    }
+    return YES;
+}
+
 static void loadLocalSwap(void) {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    NSString *p = [docs stringByAppendingPathComponent:@"pgbody.bin"];
-    NSData *d = [NSData dataWithContentsOfFile:p];
+    NSData *d = [NSData dataWithContentsOfFile:[docs stringByAppendingPathComponent:@"pgbody.bin"]];
+    if (!d.length) {
+        NSString *h = [NSString stringWithContentsOfFile:[docs stringByAppendingPathComponent:@"pgbody.hex"]
+                                               encoding:NSUTF8StringEncoding error:nil];
+        if (h.length) d = parseHex(h);
+    } else {
+        NSString *s = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+        if (s && looksHex(s)) {
+            NSData *p = parseHex(s);
+            if (p.length) d = p;
+        }
+    }
     if (d.length) {
         gSwapBody = d;
         logLine([NSString stringWithFormat:@"local body len=%lu", (unsigned long)d.length]);
@@ -207,7 +229,7 @@ static void refresh(void) {
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v22 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v23 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
         NSString *b = [NSString stringWithFormat:@"hit %d len %d swap %d resp %d",
                        h, l, sw, rs];
