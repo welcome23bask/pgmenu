@@ -1,4 +1,4 @@
-const KEY = "pgbody_v1";
+const KEY = "pgbody_v2";
 
 function hex(u8) {
   let s = "";
