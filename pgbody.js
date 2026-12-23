@@ -1,7 +1,1 @@
-$done({
-  response: {
-    status: 418,
-    headers: { "Content-Type": "text/plain" },
-    body: "PGMOCK"
-  }
-});
+$done({ body: new Uint8Array([65, 65, 65, 65, 65, 65, 65, 65]) });
