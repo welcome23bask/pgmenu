@@ -193,6 +193,9 @@ static NSData *buildPatchedBody(NSData *in) {
         NSMutableArray *vals = [NSMutableArray array];
         NSUInteger pos = 0;
         BOOL ok = YES;
+        uint8_t hi = 0;
+        BOOL haveHi = NO;
+
         while (pos + 4 <= n) {
             uint16_t kl = (uint16_t)(b[pos] | (b[pos + 1] << 8));
             uint16_t vl = (uint16_t)(b[pos + 2] | (b[pos + 3] << 8));
@@ -200,19 +203,26 @@ static NSData *buildPatchedBody(NSData *in) {
             if ((kl & 1) || (vl & 1)) { ok = NO; break; }
             NSUInteger kc = kl / 2, vc = vl / 2;
             if (kc == 0 || pos + (kc + vc) * 2 > n) { ok = NO; break; }
+
             NSMutableString *key = [NSMutableString string];
             for (NSUInteger i = 0; i < kc; i++) {
-                uint16_t c = (uint16_t)(b[pos + i * 2] | (b[pos + i * 2 + 1] << 8));
-                if (c > 0xFF) { ok = NO; break; }
-                [key appendFormat:@"%c", (uint8_t)(c + k)];
+                uint16_t raw = (uint16_t)(b[pos + i * 2] | (b[pos + i * 2 + 1] << 8));
+                uint8_t hb = (uint8_t)(raw >> 8);
+                if (hb > 1) { ok = NO; break; }
+                if (!haveHi) { hi = hb; haveHi = YES; }
+                else if (hb != hi) { ok = NO; break; }
+                [key appendFormat:@"%c", (uint8_t)((raw & 0xFF) + k)];
             }
             if (!ok) break;
             pos += kc * 2;
+
             NSMutableString *val = [NSMutableString string];
             for (NSUInteger i = 0; i < vc; i++) {
-                uint16_t c = (uint16_t)(b[pos + i * 2] | (b[pos + i * 2 + 1] << 8));
-                if (c > 0xFF) { ok = NO; break; }
-                [val appendFormat:@"%c", (uint8_t)(c + k)];
+                uint16_t raw = (uint16_t)(b[pos + i * 2] | (b[pos + i * 2 + 1] << 8));
+                uint8_t hb = (uint8_t)(raw >> 8);
+                if (hb > 1) { ok = NO; break; }
+                if (hb != hi) { ok = NO; break; }
+                [val appendFormat:@"%c", (uint8_t)((raw & 0xFF) + k)];
             }
             if (!ok) break;
             pos += vc * 2;
@@ -243,7 +253,7 @@ static NSData *buildPatchedBody(NSData *in) {
             NSString *s = [key stringByAppendingString:val];
             for (NSUInteger j = 0; j < s.length; j++) {
                 uint8_t c = (uint8_t)(((int)[s characterAtIndex:j] - k) & 0xFF);
-                uint8_t pair[2] = { c, 0 };
+                uint8_t pair[2] = { c, hi };
                 [out appendBytes:pair length:2];
             }
         }
