@@ -16,6 +16,8 @@ typedef void *(*str_new_t)(const char *);
 static str_new_t pStrNew;
 static NSData *gSwapBody;
 
+static void refresh(void);
+
 @interface PGTap : NSObject
 @end
 @implementation PGTap
