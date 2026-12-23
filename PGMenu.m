@@ -147,7 +147,7 @@ static void refresh(void) {
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v12 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v13 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
         NSString *b = [NSString stringWithFormat:@"hit %d len %d swap %d patched %d",
                        h, l, sw, po];
@@ -219,6 +219,9 @@ static NSData *parseAndPatch(NSData *in, uint8_t k8, uint8_t hi, NSUInteger *out
             [val appendFormat:@"%c", (uint8_t)(b[pos + i * 2] + k8)];
         pos += vc * 2;
 
+        while (val.length && [val characterAtIndex:val.length - 1] == 0)
+            [val deleteCharactersInRange:NSMakeRange(val.length - 1, 1)];
+
         if (![known containsObject:key]) {
             *outPos = pos;
             snprintf(gDiag, sizeof(gDiag), "badkey %s at %lu k=%02x",
@@ -237,10 +240,14 @@ static NSData *parseAndPatch(NSData *in, uint8_t k8, uint8_t hi, NSUInteger *out
     for (NSUInteger i = 0; i < keys.count; i++) {
         if ([keys[i] isEqualToString:@"app_check_status"])
             vals[i] = @"unavailable";
-        if ([keys[i] isEqualToString:@"hash"] && [(NSString *)vals[i] length] == 0)
+        if ([keys[i] isEqualToString:@"hash"])
             vals[i] = @"9120219b-2580-44ac-b9d7-79c4c847de0d";
-        if ([keys[i] isEqualToString:@"uniq_id"] && [(NSString *)vals[i] length] == 0)
+        if ([keys[i] isEqualToString:@"uniq_id"])
             vals[i] = @"332489474";
+        if ([keys[i] isEqualToString:@"device_id"])
+            vals[i] = @"9D66083C-576E-449C-A565-80604FD24211";
+        if ([keys[i] isEqualToString:@"id_seed"])
+            vals[i] = @"1702190559";
     }
 
     NSMutableData *out = [NSMutableData data];
