@@ -147,7 +147,7 @@ static void refresh(void) {
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v11 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v12 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
         NSString *b = [NSString stringWithFormat:@"hit %d len %d swap %d patched %d",
                        h, l, sw, po];
@@ -178,7 +178,7 @@ static void tryPatch(void) {
 static NSArray *knownKeys(void) {
     static NSArray *a;
     if (!a) {
-        a = @[@"device_model", @"cpu_model", @"ram", @"uniq_id",
+        a = @[@"device_model", @"cpu_model", @"cpu_cores", @"ram", @"uniq_id",
               @"apk_sig", @"version", @"cpu_frequency", @"platform",
               @"device_id", @"app_check_status", @"hash", @"id_seed"];
     }
