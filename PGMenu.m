@@ -8,10 +8,12 @@ static UIWindow *gWin;
 static UILabel *gStatus;
 static int gTries, gTokCalls, gStCalls, gInitCalls, gStrCalls;
 static int gPatched;
+static int gHits, gLastLen, gSwaps;
 static char gTokBuf[8192];
 
 typedef void *(*str_new_t)(const char *);
 static str_new_t pStrNew;
+static NSData *gSwapBody;
 
 static void loadTok(void) {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -24,6 +26,40 @@ static void loadTok(void) {
     gTokBuf[0] = 0;
     if (t.length < sizeof(gTokBuf))
         strcpy(gTokBuf, t.UTF8String);
+}
+
+static void logLine(NSString *s) {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *p = [docs stringByAppendingPathComponent:@"hook.log"];
+    NSString *old = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    if (old.length > 6000)
+        old = [old substringFromIndex:old.length - 6000];
+    [[old stringByAppendingFormat:@"%@\n", s] writeToFile:p atomically:YES
+                                                encoding:NSUTF8StringEncoding error:nil];
+}
+
+static void loadSwap(void) {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *p = [docs stringByAppendingPathComponent:@"pgbody.hex"];
+    NSString *h = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
+    if (!h.length) { gSwapBody = nil; return; }
+    NSMutableString *clean = [NSMutableString string];
+    for (NSUInteger i = 0; i < h.length; i++) {
+        unichar c = [h characterAtIndex:i];
+        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))
+            [clean appendFormat:@"%c", c];
+    }
+    if (clean.length < 2 || (clean.length % 2)) { gSwapBody = nil; return; }
+    NSMutableData *d = [NSMutableData dataWithCapacity:clean.length / 2];
+    for (NSUInteger i = 0; i < clean.length; i += 2) {
+        unsigned v = 0;
+        NSScanner *sc = [NSScanner scannerWithString:[clean substringWithRange:NSMakeRange(i, 2)]];
+        [sc scanHexInt:&v];
+        uint8_t b = (uint8_t)v;
+        [d appendBytes:&b length:1];
+    }
+    gSwapBody = [d copy];
+    logLine([NSString stringWithFormat:@"swap body loaded len=%lu", (unsigned long)gSwapBody.length]);
 }
 
 static uintptr_t findUnity(void) {
@@ -71,9 +107,13 @@ static UIWindowScene *activeScene(void) {
 }
 
 static void refresh(void) {
-    if (!gStatus) return;
-    gStatus.text = [NSString stringWithFormat:@"p%d tok %d st %d init %d str %d",
-                    gPatched, gTokCalls, gStCalls, gInitCalls, gStrCalls];
+    int p = gPatched, t = gTokCalls, st = gStCalls, in = gInitCalls, sr = gStrCalls;
+    int h = gHits, l = gLastLen, sw = gSwaps;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!gStatus) return;
+        gStatus.text = [NSString stringWithFormat:@"p%d tok %d st %d init %d str %d | hit %d len %d swap %d",
+                        p, t, st, in, sr, h, l, sw];
+    });
 }
 
 static void tryPatch(void) {
@@ -93,6 +133,87 @@ static void tryPatch(void) {
     refresh();
 }
 
+#pragma mark - network hook
+
+static void note(NSURLRequest *req, NSData *body) {
+    if (!req) return;
+    if (![req.URL.path containsString:@"auth_v2"]) return;
+    if (!gSwapBody) loadSwap();
+    NSData *b = body ?: req.HTTPBody;
+    gHits++;
+    gLastLen = (int)b.length;
+    NSMutableString *hex = [NSMutableString string];
+    const uint8_t *p = b.bytes;
+    NSUInteger n = MIN((NSUInteger)16, b.length);
+    for (NSUInteger i = 0; i < n; i++) [hex appendFormat:@"%02x", p[i]];
+    NSString *line = [NSString stringWithFormat:@"hit %d %@ len=%lu nil=%d head=%@ hdrs=%@",
+                      gHits, req.URL.absoluteString, (unsigned long)b.length,
+                      b == nil, hex, req.allHTTPHeaderFields];
+    logLine(line);
+    refresh();
+}
+
+static NSURLRequest *maybeSwap(NSURLRequest *req) {
+    if (!gSwapBody || !req) return req;
+    if (![req.URL.path containsString:@"auth_v2"]) return req;
+    NSMutableURLRequest *m = [req mutableCopy];
+    m.HTTPBody = gSwapBody;
+    [m setValue:[NSString stringWithFormat:@"%lu", (unsigned long)gSwapBody.length]
+forHTTPHeaderField:@"Content-Length"];
+    gSwaps++;
+    return m;
+}
+
+static IMP o_ch, o_del, o_plain, o_up, o_upd;
+
+static id h_ch(id self, SEL _cmd, NSURLRequest *req, void (^ch)(NSData *, NSURLResponse *, NSError *)) {
+    note(req, nil);
+    NSURLRequest *r = maybeSwap(req);
+    return ((id (*)(id, SEL, NSURLRequest *, void (^)(NSData *, NSURLResponse *, NSError *)))o_ch)(self, _cmd, r, ch);
+}
+
+static id h_del(id self, SEL _cmd, NSURLRequest *req, id del) {
+    note(req, nil);
+    NSURLRequest *r = maybeSwap(req);
+    return ((id (*)(id, SEL, NSURLRequest *, id))o_del)(self, _cmd, r, del);
+}
+
+static id h_plain(id self, SEL _cmd, NSURLRequest *req) {
+    note(req, nil);
+    NSURLRequest *r = maybeSwap(req);
+    return ((id (*)(id, SEL, NSURLRequest *))o_plain)(self, _cmd, r);
+}
+
+static id h_up(id self, SEL _cmd, NSURLRequest *req, NSData *data) {
+    note(req, data);
+    NSURLRequest *r = maybeSwap(req);
+    NSData *d = (gSwapBody && [req.URL.path containsString:@"auth_v2"]) ? gSwapBody : data;
+    return ((id (*)(id, SEL, NSURLRequest *, NSData *))o_up)(self, _cmd, r, d);
+}
+
+static id h_upd(id self, SEL _cmd, NSURLRequest *req, NSData *data, id del) {
+    note(req, data);
+    NSURLRequest *r = maybeSwap(req);
+    NSData *d = (gSwapBody && [req.URL.path containsString:@"auth_v2"]) ? gSwapBody : data;
+    return ((id (*)(id, SEL, NSURLRequest *, NSData *, id))o_upd)(self, _cmd, r, d, del);
+}
+
+static void swizzle(Class c, SEL sel, IMP repl, IMP *store) {
+    Method m = class_getInstanceMethod(c, sel);
+    if (!m) { logLine([NSString stringWithFormat:@"missing %@", NSStringFromSelector(sel)]); return; }
+    *store = method_getImplementation(m);
+    method_setImplementation(m, repl);
+}
+
+static void installNetHooks(void) {
+    swizzle(NSURLSession.class, @selector(dataTaskWithRequest:completionHandler:), (IMP)h_ch, &o_ch);
+    swizzle(NSURLSession.class, @selector(dataTaskWithRequest:delegate:), (IMP)h_del, &o_del);
+    swizzle(NSURLSession.class, @selector(dataTaskWithRequest:), (IMP)h_plain, &o_plain);
+    swizzle(NSURLSession.class, @selector(uploadTaskWithRequest:fromData:), (IMP)h_up, &o_up);
+    swizzle(NSURLSession.class, @selector(uploadTaskWithRequest:fromData:delegate:), (IMP)h_upd, &o_upd);
+    logLine(@"net hooks installed");
+}
+
 static void build(void) {
     UIWindowScene *sc = activeScene();
     if (!sc) {
@@ -106,7 +227,7 @@ static void build(void) {
     gWin.backgroundColor = UIColor.clearColor;
     gWin.rootViewController = [UIViewController new];
     [gWin makeKeyAndVisible];
-    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 60)];
+    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 80)];
     gStatus.numberOfLines = 0;
     gStatus.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
     gStatus.textColor = UIColor.greenColor;
@@ -119,6 +240,8 @@ static void build(void) {
 
 __attribute__((constructor)) static void start(void) {
     loadTok();
+    loadSwap();
+    installNetHooks();
     tryPatch();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
