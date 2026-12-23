@@ -37,7 +37,7 @@ jobs:
           d["CFBundleVersion"] = "2125473"
           d["CFBundleShortVersionString"] = "26.17.2"
           with open(p, "wb") as f:
-              plistlib.dump(f, d, fmt=plistlib.FMT_BINARY)
+              plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
 
           tok = glob.glob("token.t*")[0]
           shutil.copy(tok, os.path.join(app, "token.txt"))
