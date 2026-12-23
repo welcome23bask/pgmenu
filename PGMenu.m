@@ -182,7 +182,7 @@ static NSArray *knownKeys(void) {
     return a;
 }
 
-static NSData *parseAndPatch(NSData *in, uint16_t k16) {
+static NSData *parseAndPatch(NSData *in, uint8_t k8, uint8_t hi) {
     const uint8_t *b = in.bytes;
     NSUInteger n = in.length;
     NSArray *known = knownKeys();
@@ -200,19 +200,15 @@ static NSData *parseAndPatch(NSData *in, uint16_t k16) {
 
         NSMutableString *key = [NSMutableString string];
         for (NSUInteger i = 0; i < kc; i++) {
-            uint16_t raw = (uint16_t)(b[pos + i * 2] | (b[pos + i * 2 + 1] << 8));
-            uint16_t p = (uint16_t)(raw + k16);
-            if (p > 0xFF) return nil;
-            [key appendFormat:@"%c", (uint8_t)p];
+            uint8_t low = b[pos + i * 2];
+            [key appendFormat:@"%c", (uint8_t)(low + k8)];
         }
         pos += kc * 2;
 
         NSMutableString *val = [NSMutableString string];
         for (NSUInteger i = 0; i < vc; i++) {
-            uint16_t raw = (uint16_t)(b[pos + i * 2] | (b[pos + i * 2 + 1] << 8));
-            uint16_t p = (uint16_t)(raw + k16);
-            if (p > 0xFF) return nil;
-            [val appendFormat:@"%c", (uint8_t)p];
+            uint8_t low = b[pos + i * 2];
+            [val appendFormat:@"%c", (uint8_t)(low + k8)];
         }
         pos += vc * 2;
 
@@ -242,8 +238,8 @@ static NSData *parseAndPatch(NSData *in, uint16_t k16) {
         [out appendBytes:hdr length:4];
         NSString *s = [key stringByAppendingString:val];
         for (NSUInteger j = 0; j < s.length; j++) {
-            uint16_t raw = (uint16_t)(((uint16_t)[s characterAtIndex:j] - k16) & 0xFFFF);
-            uint8_t pair[2] = { (uint8_t)(raw & 0xFF), (uint8_t)(raw >> 8) };
+            uint8_t low = (uint8_t)([s characterAtIndex:j] - k8);
+            uint8_t pair[2] = { low, hi };
             [out appendBytes:pair length:2];
         }
     }
@@ -256,11 +252,12 @@ static NSData *buildPatchedBody(NSData *in) {
     if (in.length < 8) return nil;
     const uint8_t *b = in.bytes;
     NSArray *known = knownKeys();
-    uint16_t raw0 = (uint16_t)(b[4] | (b[5] << 8));
+    uint8_t low0 = b[4];
+    uint8_t hi = b[5];
     for (NSUInteger ki = 0; ki < known.count; ki++) {
-        uint16_t want = (uint16_t)[known[ki] characterAtIndex:0];
-        uint16_t k16 = (uint16_t)(want - raw0);
-        NSData *out = parseAndPatch(in, k16);
+        uint8_t want = (uint8_t)[known[ki] characterAtIndex:0];
+        uint8_t k8 = (uint8_t)(want - low0);
+        NSData *out = parseAndPatch(in, k8, hi);
         if (out) return out;
     }
     return nil;
