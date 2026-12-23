@@ -128,7 +128,18 @@ static NSData *parseHex(NSString *h) {
     return [d copy];
 }
 
+static void loadLocalSwap(void) {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *p = [docs stringByAppendingPathComponent:@"pgbody.bin"];
+    NSData *d = [NSData dataWithContentsOfFile:p];
+    if (d.length) {
+        gSwapBody = d;
+        logLine([NSString stringWithFormat:@"local body len=%lu", (unsigned long)d.length]);
+    }
+}
+
 static void fetchSwap(void) {
+    if (gSwapBody) return;
     NSURL *u = [NSURL URLWithString:@"https://raw.githubusercontent.com/welcome23bask/pgmenu/main/pgbody.hex"];
     [[[NSURLSession sharedSession] dataTaskWithURL:u
         completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
@@ -196,7 +207,7 @@ static void refresh(void) {
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v21 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v22 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
         NSString *b = [NSString stringWithFormat:@"hit %d len %d swap %d resp %d",
                        h, l, sw, rs];
@@ -345,6 +356,7 @@ static void build(void) {
 
 __attribute__((constructor)) static void start(void) {
     loadTok();
+    loadLocalSwap();
     fetchSwap();
     installNetHooks();
     tryPatch();
