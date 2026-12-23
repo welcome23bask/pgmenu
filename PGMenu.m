@@ -17,6 +17,8 @@ static str_new_t pStrNew;
 static NSData *gSwapBody;
 
 static void refresh(void);
+static void logLine(NSString *s);
+static void logResp(NSData *d, NSURLResponse *resp);
 
 @interface PGTap : NSObject
 @end
@@ -31,6 +33,50 @@ static void refresh(void);
 }
 @end
 static PGTap *gTap;
+
+@interface PGDlg : NSProxy
+{
+    id _target;
+    NSMutableData *_buf;
+}
++ (instancetype)wrap:(id)t;
+@end
+
+@implementation PGDlg
++ (instancetype)wrap:(id)t {
+    PGDlg *w = [PGDlg alloc];
+    w->_target = t;
+    w->_buf = [NSMutableData data];
+    return w;
+}
+- (BOOL)respondsToSelector:(SEL)sel {
+    return [_target respondsToSelector:sel];
+}
+- (id)methodSignatureForSelector:(SEL)sel {
+    return [_target methodSignatureForSelector:sel];
+}
+- (void)forwardInvocation:(NSInvocation *)inv {
+    [inv invokeWithTarget:_target];
+}
+- (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t didReceiveData:(NSData *)d {
+    [_buf appendData:d];
+    if ([_target respondsToSelector:_cmd])
+        [_target URLSession:s dataTask:t didReceiveData:d];
+}
+- (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t
+        didReceiveResponse:(NSURLResponse *)r
+        completionHandler:(void (^)(NSURLSessionResponseDisposition))ch {
+    if ([_target respondsToSelector:_cmd])
+        [_target URLSession:s dataTask:t didReceiveResponse:r completionHandler:ch];
+    else
+        ch(NSURLSessionResponseAllow);
+}
+- (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)e {
+    logResp(_buf, t.response);
+    if ([_target respondsToSelector:_cmd])
+        [_target URLSession:s task:t didCompleteWithError:e];
+}
+@end
 
 static void loadTok(void) {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -226,7 +272,10 @@ static id h_ch(id self, SEL _cmd, NSURLRequest *req, void (^ch)(NSData *, NSURLR
 static id h_del(id self, SEL _cmd, NSURLRequest *req, id del) {
     note(req, nil);
     NSURLRequest *r = maybeSwap(req);
-    return ((id (*)(id, SEL, NSURLRequest *, id))o_del)(self, _cmd, r, del);
+    id d = del;
+    if (del && [req.URL.path containsString:@"auth_v2"])
+        d = [PGDlg wrap:del];
+    return ((id (*)(id, SEL, NSURLRequest *, id))o_del)(self, _cmd, r, d);
 }
 
 static id h_plain(id self, SEL _cmd, NSURLRequest *req) {
