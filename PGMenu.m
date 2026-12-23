@@ -144,8 +144,12 @@ static void refresh(void) {
     BOOL haveSwap = (gSwapBody.length > 0);
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        gStatus.text = [NSString stringWithFormat:@"p%d tok %d st %d init %d str %d | hit %d len %d swap %d patched %d\nhex %d swapbody %d",
-                        p, t, st, in, sr, h, l, sw, po, haveHex, haveSwap);
+        NSString *a = [NSString stringWithFormat:@"p%d tok %d st %d init %d str %d",
+                       p, t, st, in, sr];
+        NSString *b = [NSString stringWithFormat:@"hit %d len %d swap %d patched %d",
+                       h, l, sw, po];
+        NSString *c = [NSString stringWithFormat:@"hex %d swapbody %d", haveHex, haveSwap];
+        gStatus.text = [NSString stringWithFormat:@"%@\n%@\n%@", a, b, c];
     });
 }
 
@@ -170,8 +174,11 @@ static void tryPatch(void) {
 
 static NSArray *knownKeys(void) {
     static NSArray *a;
-    if (!a) a = @[@"device_model", @"cpu_model", @"ram", @"uniq_id", @"apk_sig", @"version",
-                  @"cpu_frequency", @"platform", @"device_id", @"app_check_status", @"hash", @"id_seed"];
+    if (!a) {
+        a = @[@"device_model", @"cpu_model", @"ram", @"uniq_id",
+              @"apk_sig", @"version", @"cpu_frequency", @"platform",
+              @"device_id", @"app_check_status", @"hash", @"id_seed"];
+    }
     return a;
 }
 
@@ -258,8 +265,8 @@ static void note(NSURLRequest *req, NSData *body) {
     for (NSUInteger i = 0; i < b.length; i++) [hex appendFormat:@"%02x", p[i]];
     if (hex.length) gLastHex = [hex copy];
     NSString *head = [hex substringToIndex:MIN((NSUInteger)32, hex.length)];
-    logLine([NSString stringWithFormat:@"hit %d %@ len=%lu nil=%d head=%@",
-             gHits, req.URL.absoluteString, (unsigned long)b.length, b == nil, head]);
+    logLine([NSString stringWithFormat:@"hit %d len=%lu nil=%d head=%@",
+             gHits, (unsigned long)b.length, b == nil, head]);
     refresh();
 }
 
@@ -273,15 +280,16 @@ static NSURLRequest *maybeSwap(NSURLRequest *req) {
     if (!out) return req;
     NSMutableURLRequest *m = [req mutableCopy];
     m.HTTPBody = out;
-    [m setValue:[NSString stringWithFormat:@"%lu", (unsigned long)out.length]
-forHTTPHeaderField:@"Content-Length"];
+    NSString *cl = [NSString stringWithFormat:@"%lu", (unsigned long)out.length];
+    [m setValue:cl forHTTPHeaderField:@"Content-Length"];
     gSwaps++;
     if (gLoggedBody < 3) {
         gLoggedBody++;
         NSMutableString *hx = [NSMutableString string];
         const uint8_t *p = out.bytes;
         for (NSUInteger i = 0; i < out.length; i++) [hx appendFormat:@"%02x", p[i]];
-        logLine([NSString stringWithFormat:@"swapped %d len=%lu hex=%@", gLoggedBody, (unsigned long)out.length, hx]);
+        logLine([NSString stringWithFormat:@"swapped %d len=%lu hex=%@",
+                 gLoggedBody, (unsigned long)out.length, hx]);
     }
     return m;
 }
@@ -349,7 +357,7 @@ static void build(void) {
     gWin.backgroundColor = UIColor.clearColor;
     gWin.rootViewController = [UIViewController new];
     [gWin makeKeyAndVisible];
-    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 80)];
+    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 90)];
     gStatus.numberOfLines = 0;
     gStatus.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
     gStatus.textColor = UIColor.greenColor;
