@@ -12,6 +12,7 @@ static int gHits, gLastLen, gSwaps, gPatchedOk;
 static char gTokBuf[8192];
 static NSString *gLastHex;
 static char gPath = '-';
+static char gDiag[128];
 
 typedef void *(*str_new_t)(const char *);
 static str_new_t pStrNew;
@@ -146,7 +147,7 @@ static void refresh(void) {
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v10 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v11 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
         NSString *b = [NSString stringWithFormat:@"hit %d len %d swap %d patched %d",
                        h, l, sw, po];
@@ -184,7 +185,7 @@ static NSArray *knownKeys(void) {
     return a;
 }
 
-static NSData *parseAndPatch(NSData *in, uint8_t k8, uint8_t hi) {
+static NSData *parseAndPatch(NSData *in, uint8_t k8, uint8_t hi, NSUInteger *outPos) {
     const uint8_t *b = in.bytes;
     NSUInteger n = in.length;
     NSArray *known = knownKeys();
@@ -196,9 +197,17 @@ static NSData *parseAndPatch(NSData *in, uint8_t k8, uint8_t hi) {
         uint16_t kl = (uint16_t)(b[pos] | (b[pos + 1] << 8));
         uint16_t vl = (uint16_t)(b[pos + 2] | (b[pos + 3] << 8));
         pos += 4;
-        if ((kl & 1) || (vl & 1)) return nil;
+        if ((kl & 1) || (vl & 1)) {
+            *outPos = pos;
+            snprintf(gDiag, sizeof(gDiag), "odd len at %lu k=%02x", (unsigned long)pos, k8);
+            return nil;
+        }
         NSUInteger kc = kl / 2, vc = vl / 2;
-        if (kc == 0 || pos + (kc + vc) * 2 > n) return nil;
+        if (kc == 0 || pos + (kc + vc) * 2 > n) {
+            *outPos = pos;
+            snprintf(gDiag, sizeof(gDiag), "bounds at %lu k=%02x", (unsigned long)pos, k8);
+            return nil;
+        }
 
         NSMutableString *key = [NSMutableString string];
         for (NSUInteger i = 0; i < kc; i++)
@@ -210,11 +219,20 @@ static NSData *parseAndPatch(NSData *in, uint8_t k8, uint8_t hi) {
             [val appendFormat:@"%c", (uint8_t)(b[pos + i * 2] + k8)];
         pos += vc * 2;
 
-        if (![known containsObject:key]) return nil;
+        if (![known containsObject:key]) {
+            *outPos = pos;
+            snprintf(gDiag, sizeof(gDiag), "badkey %s at %lu k=%02x",
+                     key.UTF8String, (unsigned long)pos, k8);
+            return nil;
+        }
         [keys addObject:key];
         [vals addObject:val];
     }
-    if (keys.count == 0) return nil;
+    if (keys.count == 0) {
+        *outPos = pos;
+        snprintf(gDiag, sizeof(gDiag), "nokeys k=%02x", k8);
+        return nil;
+    }
 
     for (NSUInteger i = 0; i < keys.count; i++) {
         if ([keys[i] isEqualToString:@"app_check_status"])
@@ -249,15 +267,19 @@ static NSData *parseAndPatch(NSData *in, uint8_t k8, uint8_t hi) {
 static NSData *buildPatchedBody(NSData *in) {
     if (in.length < 8) return nil;
     const uint8_t *b = in.bytes;
-    NSArray *known = knownKeys();
-    uint8_t low0 = b[4];
     uint8_t hi = b[5];
-    for (NSUInteger ki = 0; ki < known.count; ki++) {
-        uint8_t want = (uint8_t)[known[ki] characterAtIndex:0];
-        uint8_t k8 = (uint8_t)(want - low0);
-        NSData *out = parseAndPatch(in, k8, hi);
+    NSUInteger bestPos = 0;
+    char bestDiag[128] = "none";
+    for (int k = 0; k < 256; k++) {
+        NSUInteger p = 0;
+        NSData *out = parseAndPatch(in, (uint8_t)k, hi, &p);
         if (out) return out;
+        if (p > bestPos) {
+            bestPos = p;
+            snprintf(bestDiag, sizeof(bestDiag), "%s", gDiag);
+        }
     }
+    snprintf(gDiag, sizeof(gDiag), "%s", bestDiag);
     return nil;
 }
 
@@ -286,7 +308,10 @@ static NSURLRequest *maybeSwap(NSURLRequest *req, NSData *body) {
     NSData *orig = body ?: req.HTTPBody;
     NSData *out = orig.length ? buildPatchedBody(orig) : nil;
     if (out) gPatchedOk++;
-    else out = gSwapBody;
+    else {
+        out = gSwapBody;
+        logLine([NSString stringWithFormat:@"patchfail: %s", gDiag]);
+    }
     if (!out) return req;
     NSMutableURLRequest *m = [req mutableCopy];
     m.HTTPBody = out;
