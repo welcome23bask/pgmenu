@@ -10,10 +10,25 @@ static int gTries, gTokCalls, gStCalls, gInitCalls, gStrCalls;
 static int gPatched;
 static int gHits, gLastLen, gSwaps;
 static char gTokBuf[8192];
+static NSString *gLastHex;
 
 typedef void *(*str_new_t)(const char *);
 static str_new_t pStrNew;
 static NSData *gSwapBody;
+
+@interface PGTap : NSObject
+@end
+@implementation PGTap
+- (void)tap:(id)s {
+    if (gLastHex.length) {
+        UIPasteboard.generalPasteboard.string = gLastHex;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            gStatus.text = @"COPIED - paste it";
+        });
+    }
+}
+@end
+static PGTap *gTap;
 
 static void loadTok(void) {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -38,18 +53,15 @@ static void logLine(NSString *s) {
                                                 encoding:NSUTF8StringEncoding error:nil];
 }
 
-static void loadSwap(void) {
-    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    NSString *p = [docs stringByAppendingPathComponent:@"pgbody.hex"];
-    NSString *h = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
-    if (!h.length) { gSwapBody = nil; return; }
+static NSData *parseHex(NSString *h) {
+    if (!h.length) return nil;
     NSMutableString *clean = [NSMutableString string];
     for (NSUInteger i = 0; i < h.length; i++) {
         unichar c = [h characterAtIndex:i];
         if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))
             [clean appendFormat:@"%c", c];
     }
-    if (clean.length < 2 || (clean.length % 2)) { gSwapBody = nil; return; }
+    if (clean.length < 2 || (clean.length % 2)) return nil;
     NSMutableData *d = [NSMutableData dataWithCapacity:clean.length / 2];
     for (NSUInteger i = 0; i < clean.length; i += 2) {
         unsigned v = 0;
@@ -58,8 +70,23 @@ static void loadSwap(void) {
         uint8_t b = (uint8_t)v;
         [d appendBytes:&b length:1];
     }
-    gSwapBody = [d copy];
-    logLine([NSString stringWithFormat:@"swap body loaded len=%lu", (unsigned long)gSwapBody.length]);
+    return [d copy];
+}
+
+static void fetchSwap(void) {
+    NSURL *u = [NSURL URLWithString:@"https://raw.githubusercontent.com/welcome23bask/pgmenu/main/pgbody.hex"];
+    [[[NSURLSession sharedSession] dataTaskWithURL:u
+        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            if (!d.length) return;
+            NSString *h = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+            NSData *parsed = parseHex(h);
+            if (parsed.length) {
+                gSwapBody = parsed;
+                logLine([NSString stringWithFormat:@"swap body fetched len=%lu",
+                         (unsigned long)parsed.length]);
+                refresh();
+            }
+        }] resume];
 }
 
 static uintptr_t findUnity(void) {
@@ -109,10 +136,12 @@ static UIWindowScene *activeScene(void) {
 static void refresh(void) {
     int p = gPatched, t = gTokCalls, st = gStCalls, in = gInitCalls, sr = gStrCalls;
     int h = gHits, l = gLastLen, sw = gSwaps;
+    BOOL haveHex = (gLastHex.length > 0);
+    BOOL haveSwap = (gSwapBody.length > 0);
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        gStatus.text = [NSString stringWithFormat:@"p%d tok %d st %d init %d str %d | hit %d len %d swap %d",
-                        p, t, st, in, sr, h, l, sw];
+        gStatus.text = [NSString stringWithFormat:@"p%d tok %d st %d init %d str %d | hit %d len %d swap %d\nhex %d swapbody %d",
+                        p, t, st, in, sr, h, l, sw, haveHex, haveSwap];
     });
 }
 
@@ -138,17 +167,17 @@ static void tryPatch(void) {
 static void note(NSURLRequest *req, NSData *body) {
     if (!req) return;
     if (![req.URL.path containsString:@"auth_v2"]) return;
-    if (!gSwapBody) loadSwap();
     NSData *b = body ?: req.HTTPBody;
     gHits++;
     gLastLen = (int)b.length;
     NSMutableString *hex = [NSMutableString string];
     const uint8_t *p = b.bytes;
-    NSUInteger n = MIN((NSUInteger)16, b.length);
-    for (NSUInteger i = 0; i < n; i++) [hex appendFormat:@"%02x", p[i]];
+    for (NSUInteger i = 0; i < b.length; i++) [hex appendFormat:@"%02x", p[i]];
+    if (hex.length) gLastHex = [hex copy];
+    NSString *head = [hex substringToIndex:MIN((NSUInteger)32, hex.length)];
     NSString *line = [NSString stringWithFormat:@"hit %d %@ len=%lu nil=%d head=%@ hdrs=%@",
                       gHits, req.URL.absoluteString, (unsigned long)b.length,
-                      b == nil, hex, req.allHTTPHeaderFields];
+                      b == nil, head, req.allHTTPHeaderFields];
     logLine(line);
     refresh();
 }
@@ -233,6 +262,9 @@ static void build(void) {
     gStatus.textColor = UIColor.greenColor;
     gStatus.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
     gStatus.text = @"...";
+    gStatus.userInteractionEnabled = YES;
+    gTap = [PGTap new];
+    [gStatus addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:gTap action:@selector(tap:)]];
     [gWin.rootViewController.view addSubview:gStatus];
     refresh();
     [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) { refresh(); }];
@@ -240,7 +272,7 @@ static void build(void) {
 
 __attribute__((constructor)) static void start(void) {
     loadTok();
-    loadSwap();
+    fetchSwap();
     installNetHooks();
     tryPatch();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
