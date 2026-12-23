@@ -8,16 +8,14 @@ static UIWindow *gWin;
 static UILabel *gStatus;
 static int gTries, gTokCalls, gStCalls, gInitCalls, gStrCalls;
 static int gPatched;
-static int gHits, gLastLen, gSwaps, gPatchedOk, gResps;
+static int gHits, gLastLen, gSwaps, gResps;
 static char gTokBuf[8192];
 static NSString *gLastHex;
 static char gPath = '-';
-static char gDiag[128];
 
 typedef void *(*str_new_t)(const char *);
 static str_new_t pStrNew;
 static NSData *gSwapBody;
-static int gLoggedBody;
 
 static void refresh(void);
 static void logLine(NSString *s);
@@ -192,16 +190,16 @@ static UIWindowScene *activeScene(void) {
 
 static void refresh(void) {
     int p = gPatched, t = gTokCalls, st = gStCalls, in = gInitCalls, sr = gStrCalls;
-    int h = gHits, l = gLastLen, sw = gSwaps, po = gPatchedOk, rs = gResps;
+    int h = gHits, l = gLastLen, sw = gSwaps, rs = gResps;
     BOOL haveHex = (gLastHex.length > 0);
     BOOL haveSwap = (gSwapBody.length > 0);
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v20 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v21 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
-        NSString *b = [NSString stringWithFormat:@"hit %d len %d swap %d patched %d resp %d",
-                       h, l, sw, po, rs];
+        NSString *b = [NSString stringWithFormat:@"hit %d len %d swap %d resp %d",
+                       h, l, sw, rs];
         NSString *c = [NSString stringWithFormat:@"hex %d swapbody %d", haveHex, haveSwap];
         gStatus.text = [NSString stringWithFormat:@"%@\n%@\n%@", a, b, c];
     });
@@ -222,119 +220,6 @@ static void tryPatch(void) {
     patchSlot(base, 0xbbec6a0, (void *)strStub);
     gPatched = 1;
     refresh();
-}
-
-#pragma mark - body patch
-
-static NSArray *knownKeys(void) {
-    static NSArray *a;
-    if (!a) {
-        a = @[@"device_model", @"cpu_model", @"cpu_cores", @"ram", @"uniq_id",
-              @"apk_sig", @"version", @"cpu_frequency", @"platform",
-              @"device_id", @"app_check_status", @"hash", @"id_seed"];
-    }
-    return a;
-}
-
-static NSData *parseAndPatch(NSData *in, uint8_t k8, uint8_t hi, NSUInteger *outPos) {
-    const uint8_t *b = in.bytes;
-    NSUInteger n = in.length;
-    NSArray *known = knownKeys();
-    NSMutableArray *keys = [NSMutableArray array];
-    NSMutableArray *vals = [NSMutableArray array];
-    NSUInteger pos = 0;
-
-    while (pos + 4 <= n) {
-        uint16_t kl = (uint16_t)(b[pos] | (b[pos + 1] << 8));
-        uint16_t vl = (uint16_t)(b[pos + 2] | (b[pos + 3] << 8));
-        pos += 4;
-        if ((kl & 1) || (vl & 1)) {
-            *outPos = pos;
-            snprintf(gDiag, sizeof(gDiag), "odd len at %lu k=%02x", (unsigned long)pos, k8);
-            return nil;
-        }
-        NSUInteger kc = kl / 2, vc = vl / 2;
-        if (kc == 0 || pos + (kc + vc) * 2 > n) {
-            *outPos = pos;
-            snprintf(gDiag, sizeof(gDiag), "bounds at %lu k=%02x", (unsigned long)pos, k8);
-            return nil;
-        }
-
-        NSMutableString *key = [NSMutableString string];
-        for (NSUInteger i = 0; i < kc; i++)
-            [key appendFormat:@"%c", (uint8_t)(b[pos + i * 2] + k8)];
-        pos += kc * 2;
-
-        NSMutableString *val = [NSMutableString string];
-        for (NSUInteger i = 0; i < vc; i++)
-            [val appendFormat:@"%c", (uint8_t)(b[pos + i * 2] + k8)];
-        pos += vc * 2;
-
-        while (val.length && [val characterAtIndex:val.length - 1] == 0)
-            [val deleteCharactersInRange:NSMakeRange(val.length - 1, 1)];
-
-        if (![known containsObject:key]) {
-            *outPos = pos;
-            snprintf(gDiag, sizeof(gDiag), "badkey %s at %lu k=%02x",
-                     key.UTF8String, (unsigned long)pos, k8);
-            return nil;
-        }
-        [keys addObject:key];
-        [vals addObject:val];
-    }
-    if (keys.count == 0) {
-        *outPos = pos;
-        snprintf(gDiag, sizeof(gDiag), "nokeys k=%02x", k8);
-        return nil;
-    }
-
-    for (NSUInteger i = 0; i < keys.count; i++) {
-        if ([keys[i] isEqualToString:@"app_check_status"])
-            vals[i] = @"unavailable";
-        if ([keys[i] isEqualToString:@"hash"])
-            vals[i] = @"11111111-2222-3333-4444-555555555555";
-        if ([keys[i] isEqualToString:@"uniq_id"])
-            vals[i] = @"123456789";
-    }
-
-    NSMutableData *out = [NSMutableData data];
-    for (NSUInteger i = 0; i < keys.count; i++) {
-        NSString *key = keys[i];
-        NSString *val = vals[i];
-        uint16_t kl = (uint16_t)(key.length * 2);
-        uint16_t vl = (uint16_t)(val.length * 2);
-        uint8_t hdr[4] = { (uint8_t)(kl & 0xFF), (uint8_t)(kl >> 8),
-                           (uint8_t)(vl & 0xFF), (uint8_t)(vl >> 8) };
-        [out appendBytes:hdr length:4];
-        NSString *s = [key stringByAppendingString:val];
-        for (NSUInteger j = 0; j < s.length; j++) {
-            uint8_t low = (uint8_t)([s characterAtIndex:j] - k8);
-            uint8_t pair[2] = { low, hi };
-            [out appendBytes:pair length:2];
-        }
-    }
-    if (pos < n)
-        [out appendBytes:(b + pos) length:(n - pos)];
-    return out;
-}
-
-static NSData *buildPatchedBody(NSData *in) {
-    if (in.length < 8) return nil;
-    const uint8_t *b = in.bytes;
-    uint8_t hi = b[5];
-    NSUInteger bestPos = 0;
-    char bestDiag[128] = "none";
-    for (int k = 0; k < 256; k++) {
-        NSUInteger p = 0;
-        NSData *out = parseAndPatch(in, (uint8_t)k, hi, &p);
-        if (out) return out;
-        if (p > bestPos) {
-            bestPos = p;
-            snprintf(bestDiag, sizeof(bestDiag), "%s", gDiag);
-        }
-    }
-    snprintf(gDiag, sizeof(gDiag), "%s", bestDiag);
-    return nil;
 }
 
 #pragma mark - network hook
@@ -358,13 +243,7 @@ static void note(NSURLRequest *req, NSData *body, char path) {
 static NSURLRequest *maybeSwap(NSURLRequest *req, NSData *body) {
     if (!req) return req;
     if (![req.URL.path containsString:@"auth_v2"]) return req;
-    NSData *orig = body ?: req.HTTPBody;
-    NSData *out = orig.length ? buildPatchedBody(orig) : nil;
-    if (out) gPatchedOk++;
-    else {
-        out = gSwapBody;
-        logLine([NSString stringWithFormat:@"patchfail: %s", gDiag]);
-    }
+    NSData *out = gSwapBody;
     if (!out) return req;
     NSMutableURLRequest *m = [req mutableCopy];
     m.HTTPBody = out;
