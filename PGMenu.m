@@ -8,7 +8,7 @@ static UIWindow *gWin;
 static UILabel *gStatus;
 static int gTries, gTokCalls, gStCalls, gInitCalls, gStrCalls;
 static int gPatched;
-static int gHits, gLastLen, gSwaps;
+static int gHits, gLastLen, gSwaps, gResps;
 static char gTokBuf[8192];
 static NSString *gLastHex;
 
@@ -137,13 +137,13 @@ static UIWindowScene *activeScene(void) {
 
 static void refresh(void) {
     int p = gPatched, t = gTokCalls, st = gStCalls, in = gInitCalls, sr = gStrCalls;
-    int h = gHits, l = gLastLen, sw = gSwaps;
+    int h = gHits, l = gLastLen, sw = gSwaps, rs = gResps;
     BOOL haveHex = (gLastHex.length > 0);
     BOOL haveSwap = (gSwapBody.length > 0);
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        gStatus.text = [NSString stringWithFormat:@"p%d tok %d st %d init %d str %d | hit %d len %d swap %d\nhex %d swapbody %d",
-                        p, t, st, in, sr, h, l, sw, haveHex, haveSwap];
+        gStatus.text = [NSString stringWithFormat:@"p%d tok %d st %d init %d str %d | hit %d len %d swap %d resp %d\nhex %d swapbody %d",
+                        p, t, st, in, sr, h, l, sw, rs, haveHex, haveSwap];
     });
 }
 
@@ -184,6 +184,18 @@ static void note(NSURLRequest *req, NSData *body) {
     refresh();
 }
 
+static void logResp(NSData *d, NSURLResponse *resp) {
+    NSInteger code = [(NSHTTPURLResponse *)resp statusCode];
+    NSMutableString *hx = [NSMutableString string];
+    const uint8_t *p = d.bytes;
+    NSUInteger n = MIN((NSUInteger)80, d.length);
+    for (NSUInteger i = 0; i < n; i++) [hx appendFormat:@"%02x", p[i]];
+    gResps++;
+    logLine([NSString stringWithFormat:@"resp %ld len=%lu head=%@",
+             (long)code, (unsigned long)d.length, hx]);
+    refresh();
+}
+
 static NSURLRequest *maybeSwap(NSURLRequest *req) {
     if (!gSwapBody || !req) return req;
     if (![req.URL.path containsString:@"auth_v2"]) return req;
@@ -200,6 +212,14 @@ static IMP o_ch, o_del, o_plain, o_up, o_upd;
 static id h_ch(id self, SEL _cmd, NSURLRequest *req, void (^ch)(NSData *, NSURLResponse *, NSError *)) {
     note(req, nil);
     NSURLRequest *r = maybeSwap(req);
+    if (ch && [req.URL.path containsString:@"auth_v2"]) {
+        void (^wrapped)(NSData *, NSURLResponse *, NSError *) =
+            ^(NSData *d, NSURLResponse *resp, NSError *e) {
+                logResp(d, resp);
+                ch(d, resp, e);
+            };
+        return ((id (*)(id, SEL, NSURLRequest *, void (^)(NSData *, NSURLResponse *, NSError *)))o_ch)(self, _cmd, r, wrapped);
+    }
     return ((id (*)(id, SEL, NSURLRequest *, void (^)(NSData *, NSURLResponse *, NSError *)))o_ch)(self, _cmd, r, ch);
 }
 
