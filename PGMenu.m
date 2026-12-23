@@ -220,7 +220,7 @@ static NSData *parseAndPatch(NSData *in, uint16_t k16) {
         [keys addObject:key];
         [vals addObject:val];
     }
-    if (pos != n || keys.count == 0) return nil;
+    if (keys.count == 0) return nil;
 
     for (NSUInteger i = 0; i < keys.count; i++) {
         if ([keys[i] isEqualToString:@"app_check_status"])
@@ -247,6 +247,8 @@ static NSData *parseAndPatch(NSData *in, uint16_t k16) {
             [out appendBytes:pair length:2];
         }
     }
+    if (pos < n)
+        [out appendBytes:(b + pos) length:(n - pos)];
     return out;
 }
 
