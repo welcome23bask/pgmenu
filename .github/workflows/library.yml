@@ -15,7 +15,7 @@ jobs:
           ls /tmp/sdks
       - name: build
         run: |
-          SDK=$(ls -d /tmp/sdks/iPhoneOS*.sdk | head -1)
+          SDK=$(ls -d /tmp/sdks/iPhoneOS*.sdk | sort -V | tail -1)
           echo "using $SDK"
           clang -target arm64-apple-ios15.0 -isysroot "$SDK" \
             -fobjc-arc -dynamiclib -fuse-ld=lld \
