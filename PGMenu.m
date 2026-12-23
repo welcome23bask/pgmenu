@@ -182,82 +182,84 @@ static NSArray *knownKeys(void) {
     return a;
 }
 
-static NSData *buildPatchedBody(NSData *in) {
-    if (in.length < 8) return nil;
+static NSData *parseAndPatch(NSData *in, uint16_t k16) {
     const uint8_t *b = in.bytes;
     NSUInteger n = in.length;
     NSArray *known = knownKeys();
+    NSMutableArray *keys = [NSMutableArray array];
+    NSMutableArray *vals = [NSMutableArray array];
+    NSUInteger pos = 0;
 
-    for (int k = 0; k < 256; k++) {
-        NSMutableArray *keys = [NSMutableArray array];
-        NSMutableArray *vals = [NSMutableArray array];
-        NSUInteger pos = 0;
-        BOOL ok = YES;
-        uint8_t hi = 0;
-        BOOL haveHi = NO;
+    while (pos + 4 <= n) {
+        uint16_t kl = (uint16_t)(b[pos] | (b[pos + 1] << 8));
+        uint16_t vl = (uint16_t)(b[pos + 2] | (b[pos + 3] << 8));
+        pos += 4;
+        if ((kl & 1) || (vl & 1)) return nil;
+        NSUInteger kc = kl / 2, vc = vl / 2;
+        if (kc == 0 || pos + (kc + vc) * 2 > n) return nil;
 
-        while (pos + 4 <= n) {
-            uint16_t kl = (uint16_t)(b[pos] | (b[pos + 1] << 8));
-            uint16_t vl = (uint16_t)(b[pos + 2] | (b[pos + 3] << 8));
-            pos += 4;
-            if ((kl & 1) || (vl & 1)) { ok = NO; break; }
-            NSUInteger kc = kl / 2, vc = vl / 2;
-            if (kc == 0 || pos + (kc + vc) * 2 > n) { ok = NO; break; }
-
-            NSMutableString *key = [NSMutableString string];
-            for (NSUInteger i = 0; i < kc; i++) {
-                uint16_t raw = (uint16_t)(b[pos + i * 2] | (b[pos + i * 2 + 1] << 8));
-                uint8_t hb = (uint8_t)(raw >> 8);
-                if (hb > 1) { ok = NO; break; }
-                if (!haveHi) { hi = hb; haveHi = YES; }
-                else if (hb != hi) { ok = NO; break; }
-                [key appendFormat:@"%c", (uint8_t)((raw & 0xFF) + k)];
-            }
-            if (!ok) break;
-            pos += kc * 2;
-
-            NSMutableString *val = [NSMutableString string];
-            for (NSUInteger i = 0; i < vc; i++) {
-                uint16_t raw = (uint16_t)(b[pos + i * 2] | (b[pos + i * 2 + 1] << 8));
-                uint8_t hb = (uint8_t)(raw >> 8);
-                if (hb > 1) { ok = NO; break; }
-                if (hb != hi) { ok = NO; break; }
-                [val appendFormat:@"%c", (uint8_t)((raw & 0xFF) + k)];
-            }
-            if (!ok) break;
-            pos += vc * 2;
-            if (![known containsObject:key]) { ok = NO; break; }
-            [keys addObject:key];
-            [vals addObject:val];
+        NSMutableString *key = [NSMutableString string];
+        for (NSUInteger i = 0; i < kc; i++) {
+            uint16_t raw = (uint16_t)(b[pos + i * 2] | (b[pos + i * 2 + 1] << 8));
+            uint16_t p = (uint16_t)(raw + k16);
+            if (p > 0xFF) return nil;
+            [key appendFormat:@"%c", (uint8_t)p];
         }
-        if (!ok || pos != n || keys.count == 0) continue;
+        pos += kc * 2;
 
-        for (NSUInteger i = 0; i < keys.count; i++) {
-            if ([keys[i] isEqualToString:@"app_check_status"])
-                vals[i] = @"unavailable";
-            if ([keys[i] isEqualToString:@"hash"] && [(NSString *)vals[i] length] == 0)
-                vals[i] = @"9120219b-2580-44ac-b9d7-79c4c847de0d";
-            if ([keys[i] isEqualToString:@"uniq_id"] && [(NSString *)vals[i] length] == 0)
-                vals[i] = @"332489474";
+        NSMutableString *val = [NSMutableString string];
+        for (NSUInteger i = 0; i < vc; i++) {
+            uint16_t raw = (uint16_t)(b[pos + i * 2] | (b[pos + i * 2 + 1] << 8));
+            uint16_t p = (uint16_t)(raw + k16);
+            if (p > 0xFF) return nil;
+            [val appendFormat:@"%c", (uint8_t)p];
         }
+        pos += vc * 2;
 
-        NSMutableData *out = [NSMutableData data];
-        for (NSUInteger i = 0; i < keys.count; i++) {
-            NSString *key = keys[i];
-            NSString *val = vals[i];
-            uint16_t kl = (uint16_t)(key.length * 2);
-            uint16_t vl = (uint16_t)(val.length * 2);
-            uint8_t hdr[4] = { (uint8_t)(kl & 0xFF), (uint8_t)(kl >> 8),
-                               (uint8_t)(vl & 0xFF), (uint8_t)(vl >> 8) };
-            [out appendBytes:hdr length:4];
-            NSString *s = [key stringByAppendingString:val];
-            for (NSUInteger j = 0; j < s.length; j++) {
-                uint8_t c = (uint8_t)(((int)[s characterAtIndex:j] - k) & 0xFF);
-                uint8_t pair[2] = { c, hi };
-                [out appendBytes:pair length:2];
-            }
+        if (![known containsObject:key]) return nil;
+        [keys addObject:key];
+        [vals addObject:val];
+    }
+    if (pos != n || keys.count == 0) return nil;
+
+    for (NSUInteger i = 0; i < keys.count; i++) {
+        if ([keys[i] isEqualToString:@"app_check_status"])
+            vals[i] = @"unavailable";
+        if ([keys[i] isEqualToString:@"hash"] && [(NSString *)vals[i] length] == 0)
+            vals[i] = @"9120219b-2580-44ac-b9d7-79c4c847de0d";
+        if ([keys[i] isEqualToString:@"uniq_id"] && [(NSString *)vals[i] length] == 0)
+            vals[i] = @"332489474";
+    }
+
+    NSMutableData *out = [NSMutableData data];
+    for (NSUInteger i = 0; i < keys.count; i++) {
+        NSString *key = keys[i];
+        NSString *val = vals[i];
+        uint16_t kl = (uint16_t)(key.length * 2);
+        uint16_t vl = (uint16_t)(val.length * 2);
+        uint8_t hdr[4] = { (uint8_t)(kl & 0xFF), (uint8_t)(kl >> 8),
+                           (uint8_t)(vl & 0xFF), (uint8_t)(vl >> 8) };
+        [out appendBytes:hdr length:4];
+        NSString *s = [key stringByAppendingString:val];
+        for (NSUInteger j = 0; j < s.length; j++) {
+            uint16_t raw = (uint16_t)(((uint16_t)[s characterAtIndex:j] - k16) & 0xFFFF);
+            uint8_t pair[2] = { (uint8_t)(raw & 0xFF), (uint8_t)(raw >> 8) };
+            [out appendBytes:pair length:2];
         }
-        return out;
+    }
+    return out;
+}
+
+static NSData *buildPatchedBody(NSData *in) {
+    if (in.length < 8) return nil;
+    const uint8_t *b = in.bytes;
+    NSArray *known = knownKeys();
+    uint16_t raw0 = (uint16_t)(b[4] | (b[5] << 8));
+    for (NSUInteger ki = 0; ki < known.count; ki++) {
+        uint16_t want = (uint16_t)[known[ki] characterAtIndex:0];
+        uint16_t k16 = (uint16_t)(want - raw0);
+        NSData *out = parseAndPatch(in, k16);
+        if (out) return out;
     }
     return nil;
 }
