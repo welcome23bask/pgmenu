@@ -8,17 +8,17 @@ static UIWindow *gWin;
 static UILabel *gStatus;
 static int gTries, gTokCalls, gStCalls, gInitCalls, gStrCalls;
 static int gPatched;
-static int gHits, gLastLen, gSwaps, gResps;
+static int gHits, gLastLen, gSwaps, gPatchedOk;
 static char gTokBuf[8192];
 static NSString *gLastHex;
 
 typedef void *(*str_new_t)(const char *);
 static str_new_t pStrNew;
 static NSData *gSwapBody;
+static int gLoggedBody;
 
 static void refresh(void);
 static void logLine(NSString *s);
-static void logResp(NSData *d, NSURLResponse *resp);
 
 @interface PGTap : NSObject
 @end
@@ -33,50 +33,6 @@ static void logResp(NSData *d, NSURLResponse *resp);
 }
 @end
 static PGTap *gTap;
-
-@interface PGDlg : NSProxy
-{
-    id _target;
-    NSMutableData *_buf;
-}
-+ (instancetype)wrap:(id)t;
-@end
-
-@implementation PGDlg
-+ (instancetype)wrap:(id)t {
-    PGDlg *w = [PGDlg alloc];
-    w->_target = t;
-    w->_buf = [NSMutableData data];
-    return w;
-}
-- (BOOL)respondsToSelector:(SEL)sel {
-    return [_target respondsToSelector:sel];
-}
-- (id)methodSignatureForSelector:(SEL)sel {
-    return [_target methodSignatureForSelector:sel];
-}
-- (void)forwardInvocation:(NSInvocation *)inv {
-    [inv invokeWithTarget:_target];
-}
-- (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t didReceiveData:(NSData *)d {
-    [_buf appendData:d];
-    if ([_target respondsToSelector:_cmd])
-        [_target URLSession:s dataTask:t didReceiveData:d];
-}
-- (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t
-        didReceiveResponse:(NSURLResponse *)r
-        completionHandler:(void (^)(NSURLSessionResponseDisposition))ch {
-    if ([_target respondsToSelector:_cmd])
-        [_target URLSession:s dataTask:t didReceiveResponse:r completionHandler:ch];
-    else
-        ch(NSURLSessionResponseAllow);
-}
-- (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)e {
-    logResp(_buf, t.response);
-    if ([_target respondsToSelector:_cmd])
-        [_target URLSession:s task:t didCompleteWithError:e];
-}
-@end
 
 static void loadTok(void) {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -183,13 +139,13 @@ static UIWindowScene *activeScene(void) {
 
 static void refresh(void) {
     int p = gPatched, t = gTokCalls, st = gStCalls, in = gInitCalls, sr = gStrCalls;
-    int h = gHits, l = gLastLen, sw = gSwaps, rs = gResps;
+    int h = gHits, l = gLastLen, sw = gSwaps, po = gPatchedOk;
     BOOL haveHex = (gLastHex.length > 0);
     BOOL haveSwap = (gSwapBody.length > 0);
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        gStatus.text = [NSString stringWithFormat:@"p%d tok %d st %d init %d str %d | hit %d len %d swap %d resp %d\nhex %d swapbody %d",
-                        p, t, st, in, sr, h, l, sw, rs, haveHex, haveSwap];
+        gStatus.text = [NSString stringWithFormat:@"p%d tok %d st %d init %d str %d | hit %d len %d swap %d patched %d\nhex %d swapbody %d",
+                        p, t, st, in, sr, h, l, sw, po, haveHex, haveSwap);
     });
 }
 
@@ -210,6 +166,85 @@ static void tryPatch(void) {
     refresh();
 }
 
+#pragma mark - body patch
+
+static NSArray *knownKeys(void) {
+    static NSArray *a;
+    if (!a) a = @[@"device_model", @"cpu_model", @"ram", @"uniq_id", @"apk_sig", @"version",
+                  @"cpu_frequency", @"platform", @"device_id", @"app_check_status", @"hash", @"id_seed"];
+    return a;
+}
+
+static NSData *buildPatchedBody(NSData *in) {
+    if (in.length < 8) return nil;
+    const uint8_t *b = in.bytes;
+    NSUInteger n = in.length;
+    NSArray *known = knownKeys();
+
+    for (int k = 0; k < 256; k++) {
+        NSMutableArray *keys = [NSMutableArray array];
+        NSMutableArray *vals = [NSMutableArray array];
+        NSUInteger pos = 0;
+        BOOL ok = YES;
+        while (pos + 4 <= n) {
+            uint16_t kl = (uint16_t)(b[pos] | (b[pos + 1] << 8));
+            uint16_t vl = (uint16_t)(b[pos + 2] | (b[pos + 3] << 8));
+            pos += 4;
+            if ((kl & 1) || (vl & 1)) { ok = NO; break; }
+            NSUInteger kc = kl / 2, vc = vl / 2;
+            if (kc == 0 || pos + (kc + vc) * 2 > n) { ok = NO; break; }
+            NSMutableString *key = [NSMutableString string];
+            for (NSUInteger i = 0; i < kc; i++) {
+                uint16_t c = (uint16_t)(b[pos + i * 2] | (b[pos + i * 2 + 1] << 8));
+                if (c > 0xFF) { ok = NO; break; }
+                [key appendFormat:@"%c", (uint8_t)(c + k)];
+            }
+            if (!ok) break;
+            pos += kc * 2;
+            NSMutableString *val = [NSMutableString string];
+            for (NSUInteger i = 0; i < vc; i++) {
+                uint16_t c = (uint16_t)(b[pos + i * 2] | (b[pos + i * 2 + 1] << 8));
+                if (c > 0xFF) { ok = NO; break; }
+                [val appendFormat:@"%c", (uint8_t)(c + k)];
+            }
+            if (!ok) break;
+            pos += vc * 2;
+            if (![known containsObject:key]) { ok = NO; break; }
+            [keys addObject:key];
+            [vals addObject:val];
+        }
+        if (!ok || pos != n || keys.count == 0) continue;
+
+        for (NSUInteger i = 0; i < keys.count; i++) {
+            if ([keys[i] isEqualToString:@"app_check_status"])
+                vals[i] = @"unavailable";
+            if ([keys[i] isEqualToString:@"hash"] && [(NSString *)vals[i] length] == 0)
+                vals[i] = @"9120219b-2580-44ac-b9d7-79c4c847de0d";
+            if ([keys[i] isEqualToString:@"uniq_id"] && [(NSString *)vals[i] length] == 0)
+                vals[i] = @"332489474";
+        }
+
+        NSMutableData *out = [NSMutableData data];
+        for (NSUInteger i = 0; i < keys.count; i++) {
+            NSString *key = keys[i];
+            NSString *val = vals[i];
+            uint16_t kl = (uint16_t)(key.length * 2);
+            uint16_t vl = (uint16_t)(val.length * 2);
+            uint8_t hdr[4] = { (uint8_t)(kl & 0xFF), (uint8_t)(kl >> 8),
+                               (uint8_t)(vl & 0xFF), (uint8_t)(vl >> 8) };
+            [out appendBytes:hdr length:4];
+            NSString *s = [key stringByAppendingString:val];
+            for (NSUInteger j = 0; j < s.length; j++) {
+                uint8_t c = (uint8_t)(((int)[s characterAtIndex:j] - k) & 0xFF);
+                uint8_t pair[2] = { c, 0 };
+                [out appendBytes:pair length:2];
+            }
+        }
+        return out;
+    }
+    return nil;
+}
+
 #pragma mark - network hook
 
 static void note(NSURLRequest *req, NSData *body) {
@@ -223,33 +258,31 @@ static void note(NSURLRequest *req, NSData *body) {
     for (NSUInteger i = 0; i < b.length; i++) [hex appendFormat:@"%02x", p[i]];
     if (hex.length) gLastHex = [hex copy];
     NSString *head = [hex substringToIndex:MIN((NSUInteger)32, hex.length)];
-    NSString *line = [NSString stringWithFormat:@"hit %d %@ len=%lu nil=%d head=%@ hdrs=%@",
-                      gHits, req.URL.absoluteString, (unsigned long)b.length,
-                      b == nil, head, req.allHTTPHeaderFields];
-    logLine(line);
-    refresh();
-}
-
-static void logResp(NSData *d, NSURLResponse *resp) {
-    NSInteger code = [(NSHTTPURLResponse *)resp statusCode];
-    NSMutableString *hx = [NSMutableString string];
-    const uint8_t *p = d.bytes;
-    NSUInteger n = MIN((NSUInteger)80, d.length);
-    for (NSUInteger i = 0; i < n; i++) [hx appendFormat:@"%02x", p[i]];
-    gResps++;
-    logLine([NSString stringWithFormat:@"resp %ld len=%lu head=%@",
-             (long)code, (unsigned long)d.length, hx]);
+    logLine([NSString stringWithFormat:@"hit %d %@ len=%lu nil=%d head=%@",
+             gHits, req.URL.absoluteString, (unsigned long)b.length, b == nil, head]);
     refresh();
 }
 
 static NSURLRequest *maybeSwap(NSURLRequest *req) {
-    if (!gSwapBody || !req) return req;
+    if (!req) return req;
     if (![req.URL.path containsString:@"auth_v2"]) return req;
+    NSData *orig = req.HTTPBody;
+    NSData *out = orig.length ? buildPatchedBody(orig) : nil;
+    if (out) gPatchedOk++;
+    else out = gSwapBody;
+    if (!out) return req;
     NSMutableURLRequest *m = [req mutableCopy];
-    m.HTTPBody = gSwapBody;
-    [m setValue:[NSString stringWithFormat:@"%lu", (unsigned long)gSwapBody.length]
+    m.HTTPBody = out;
+    [m setValue:[NSString stringWithFormat:@"%lu", (unsigned long)out.length]
 forHTTPHeaderField:@"Content-Length"];
     gSwaps++;
+    if (gLoggedBody < 3) {
+        gLoggedBody++;
+        NSMutableString *hx = [NSMutableString string];
+        const uint8_t *p = out.bytes;
+        for (NSUInteger i = 0; i < out.length; i++) [hx appendFormat:@"%02x", p[i]];
+        logLine([NSString stringWithFormat:@"swapped %d len=%lu hex=%@", gLoggedBody, (unsigned long)out.length, hx]);
+    }
     return m;
 }
 
@@ -258,24 +291,13 @@ static IMP o_ch, o_del, o_plain, o_up, o_upd;
 static id h_ch(id self, SEL _cmd, NSURLRequest *req, void (^ch)(NSData *, NSURLResponse *, NSError *)) {
     note(req, nil);
     NSURLRequest *r = maybeSwap(req);
-    if (ch && [req.URL.path containsString:@"auth_v2"]) {
-        void (^wrapped)(NSData *, NSURLResponse *, NSError *) =
-            ^(NSData *d, NSURLResponse *resp, NSError *e) {
-                logResp(d, resp);
-                ch(d, resp, e);
-            };
-        return ((id (*)(id, SEL, NSURLRequest *, void (^)(NSData *, NSURLResponse *, NSError *)))o_ch)(self, _cmd, r, wrapped);
-    }
     return ((id (*)(id, SEL, NSURLRequest *, void (^)(NSData *, NSURLResponse *, NSError *)))o_ch)(self, _cmd, r, ch);
 }
 
 static id h_del(id self, SEL _cmd, NSURLRequest *req, id del) {
     note(req, nil);
     NSURLRequest *r = maybeSwap(req);
-    id d = del;
-    if (del && [req.URL.path containsString:@"auth_v2"])
-        d = [PGDlg wrap:del];
-    return ((id (*)(id, SEL, NSURLRequest *, id))o_del)(self, _cmd, r, d);
+    return ((id (*)(id, SEL, NSURLRequest *, id))o_del)(self, _cmd, r, del);
 }
 
 static id h_plain(id self, SEL _cmd, NSURLRequest *req) {
@@ -287,14 +309,14 @@ static id h_plain(id self, SEL _cmd, NSURLRequest *req) {
 static id h_up(id self, SEL _cmd, NSURLRequest *req, NSData *data) {
     note(req, data);
     NSURLRequest *r = maybeSwap(req);
-    NSData *d = (gSwapBody && [req.URL.path containsString:@"auth_v2"]) ? gSwapBody : data;
+    NSData *d = (r != req) ? r.HTTPBody : data;
     return ((id (*)(id, SEL, NSURLRequest *, NSData *))o_up)(self, _cmd, r, d);
 }
 
 static id h_upd(id self, SEL _cmd, NSURLRequest *req, NSData *data, id del) {
     note(req, data);
     NSURLRequest *r = maybeSwap(req);
-    NSData *d = (gSwapBody && [req.URL.path containsString:@"auth_v2"]) ? gSwapBody : data;
+    NSData *d = (r != req) ? r.HTTPBody : data;
     return ((id (*)(id, SEL, NSURLRequest *, NSData *, id))o_upd)(self, _cmd, r, d, del);
 }
 
