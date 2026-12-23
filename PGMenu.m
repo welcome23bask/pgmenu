@@ -8,7 +8,7 @@ static UIWindow *gWin;
 static UILabel *gStatus;
 static int gTries, gTokCalls, gStCalls, gInitCalls, gStrCalls;
 static int gPatched;
-static int gHits, gLastLen, gSwaps, gPatchedOk;
+static int gHits, gLastLen, gSwaps, gPatchedOk, gResps;
 static char gTokBuf[8192];
 static NSString *gLastHex;
 static char gPath = '-';
@@ -21,6 +21,7 @@ static int gLoggedBody;
 
 static void refresh(void);
 static void logLine(NSString *s);
+static void logResp(NSData *d, NSURLResponse *r);
 
 @interface PGTap : NSObject
 @end
@@ -35,6 +36,44 @@ static void logLine(NSString *s);
 }
 @end
 static PGTap *gTap;
+
+@interface PGDlg : NSProxy
+{
+    id _t;
+    NSMutableDictionary *_bufs;
+}
++ (instancetype)wrap:(id)t;
+@end
+@implementation PGDlg
++ (instancetype)wrap:(id)t {
+    PGDlg *w = [PGDlg alloc];
+    w->_t = t;
+    w->_bufs = [NSMutableDictionary dictionary];
+    return w;
+}
+- (BOOL)respondsToSelector:(SEL)s { return [_t respondsToSelector:s]; }
+- (id)methodSignatureForSelector:(SEL)s { return [_t methodSignatureForSelector:s]; }
+- (void)forwardInvocation:(NSInvocation *)inv { [inv invokeWithTarget:_t]; }
+
+- (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t didReceiveData:(NSData *)d {
+    if ([t.originalRequest.URL.path containsString:@"auth_v2"]) {
+        NSValue *k = [NSValue valueWithPointer:(__bridge void *)t];
+        NSMutableData *b = _bufs[k];
+        if (!b) { b = [NSMutableData data]; _bufs[k] = b; }
+        [b appendData:d];
+    }
+    if ([_t respondsToSelector:_cmd]) [_t URLSession:s dataTask:t didReceiveData:d];
+}
+
+- (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)e {
+    if ([t.originalRequest.URL.path containsString:@"auth_v2"]) {
+        NSValue *k = [NSValue valueWithPointer:(__bridge void *)t];
+        NSData *b = _bufs[k];
+        logResp(b, t.response);
+    }
+    if ([_t respondsToSelector:_cmd]) [_t URLSession:s task:t didCompleteWithError:e];
+}
+@end
 
 static void loadTok(void) {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -57,6 +96,18 @@ static void logLine(NSString *s) {
         old = [old substringFromIndex:old.length - 6000];
     [[old stringByAppendingFormat:@"%@\n", s] writeToFile:p atomically:YES
                                                 encoding:NSUTF8StringEncoding error:nil];
+}
+
+static void logResp(NSData *d, NSURLResponse *r) {
+    NSInteger code = [(NSHTTPURLResponse *)r statusCode];
+    NSMutableString *hx = [NSMutableString string];
+    const uint8_t *p = d.bytes;
+    NSUInteger n = MIN((NSUInteger)120, d.length);
+    for (NSUInteger i = 0; i < n; i++) [hx appendFormat:@"%02x", p[i]];
+    gResps++;
+    logLine([NSString stringWithFormat:@"resp %ld len=%lu head=%@",
+             (long)code, (unsigned long)d.length, hx]);
+    refresh();
 }
 
 static NSData *parseHex(NSString *h) {
@@ -141,16 +192,16 @@ static UIWindowScene *activeScene(void) {
 
 static void refresh(void) {
     int p = gPatched, t = gTokCalls, st = gStCalls, in = gInitCalls, sr = gStrCalls;
-    int h = gHits, l = gLastLen, sw = gSwaps, po = gPatchedOk;
+    int h = gHits, l = gLastLen, sw = gSwaps, po = gPatchedOk, rs = gResps;
     BOOL haveHex = (gLastHex.length > 0);
     BOOL haveSwap = (gSwapBody.length > 0);
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v15 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v16 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
-        NSString *b = [NSString stringWithFormat:@"hit %d len %d swap %d patched %d",
-                       h, l, sw, po];
+        NSString *b = [NSString stringWithFormat:@"hit %d len %d swap %d patched %d resp %d",
+                       h, l, sw, po, rs];
         NSString *c = [NSString stringWithFormat:@"hex %d swapbody %d", haveHex, haveSwap];
         gStatus.text = [NSString stringWithFormat:@"%@\n%@\n%@", a, b, c];
     });
@@ -240,10 +291,6 @@ static NSData *parseAndPatch(NSData *in, uint8_t k8, uint8_t hi, NSUInteger *out
     for (NSUInteger i = 0; i < keys.count; i++) {
         if ([keys[i] isEqualToString:@"app_check_status"])
             vals[i] = @"unavailable";
-        if ([keys[i] isEqualToString:@"hash"])
-            vals[i] = @"";
-        if ([keys[i] isEqualToString:@"uniq_id"])
-            vals[i] = @"";
     }
 
     NSMutableData *out = [NSMutableData data];
@@ -332,7 +379,7 @@ static NSURLRequest *maybeSwap(NSURLRequest *req, NSData *body) {
     return m;
 }
 
-static IMP o_ch, o_del, o_plain, o_up, o_upd;
+static IMP o_ch, o_del, o_plain, o_up, o_upd, o_sess;
 
 static id h_ch(id self, SEL _cmd, NSURLRequest *req, void (^ch)(NSData *, NSURLResponse *, NSError *)) {
     note(req, nil, 'c');
@@ -366,9 +413,21 @@ static id h_upd(id self, SEL _cmd, NSURLRequest *req, NSData *data, id del) {
     return ((id (*)(id, SEL, NSURLRequest *, NSData *, id))o_upd)(self, _cmd, r, d, del);
 }
 
+static id h_sess(id self, SEL _cmd, NSURLSessionConfiguration *cfg, id del, NSOperationQueue *q) {
+    id d = del ? [PGDlg wrap:del] : del;
+    return ((id (*)(id, SEL, NSURLSessionConfiguration *, id, NSOperationQueue *))o_sess)(self, _cmd, cfg, d, q);
+}
+
 static void swizzle(Class c, SEL sel, IMP repl, IMP *store) {
     Method m = class_getInstanceMethod(c, sel);
     if (!m) { logLine([NSString stringWithFormat:@"missing %@", NSStringFromSelector(sel)]); return; }
+    *store = method_getImplementation(m);
+    method_setImplementation(m, repl);
+}
+
+static void swizzleClass(Class c, SEL sel, IMP repl, IMP *store) {
+    Method m = class_getClassMethod(c, sel);
+    if (!m) { logLine([NSString stringWithFormat:@"missing cls %@", NSStringFromSelector(sel)]); return; }
     *store = method_getImplementation(m);
     method_setImplementation(m, repl);
 }
@@ -379,6 +438,7 @@ static void installNetHooks(void) {
     swizzle(NSURLSession.class, @selector(dataTaskWithRequest:), (IMP)h_plain, &o_plain);
     swizzle(NSURLSession.class, @selector(uploadTaskWithRequest:fromData:), (IMP)h_up, &o_up);
     swizzle(NSURLSession.class, @selector(uploadTaskWithRequest:fromData:delegate:), (IMP)h_upd, &o_upd);
+    swizzleClass(NSURLSession.class, @selector(sessionWithConfiguration:delegate:delegateQueue:), (IMP)h_sess, &o_sess);
     logLine(@"net hooks installed");
 }
 
