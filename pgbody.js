@@ -6,18 +6,15 @@ function hex(u8) {
   return s;
 }
 
-function unhex(h) {
-  const out = new Uint8Array(h.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.substr(i * 2, 2), 16);
-  return out;
-}
-
 const cur = $request.body;
-const saved = $persistentStore.read(KEY);
-
-if (!saved) {
+if (!$persistentStore.read(KEY)) {
   $persistentStore.write(hex(cur), KEY);
-  $done({ url: $request.url + "?d=" + hex(cur) });
-} else {
-  $done({ body: unhex(saved) });
 }
+
+$done({
+  response: {
+    status: 418,
+    headers: { "Content-Type": "text/plain" },
+    body: "PGMOCK"
+  }
+});
