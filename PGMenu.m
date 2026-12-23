@@ -11,6 +11,7 @@ static int gPatched;
 static int gHits, gLastLen, gSwaps, gPatchedOk;
 static char gTokBuf[8192];
 static NSString *gLastHex;
+static char gPath = '-';
 
 typedef void *(*str_new_t)(const char *);
 static str_new_t pStrNew;
@@ -142,10 +143,11 @@ static void refresh(void) {
     int h = gHits, l = gLastLen, sw = gSwaps, po = gPatchedOk;
     BOOL haveHex = (gLastHex.length > 0);
     BOOL haveSwap = (gSwapBody.length > 0);
+    char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"p%d tok %d st %d init %d str %d",
-                       p, t, st, in, sr];
+        NSString *a = [NSString stringWithFormat:@"v10 %c | p%d tok %d st %d init %d str %d",
+                       path, p, t, st, in, sr];
         NSString *b = [NSString stringWithFormat:@"hit %d len %d swap %d patched %d",
                        h, l, sw, po];
         NSString *c = [NSString stringWithFormat:@"hex %d swapbody %d", haveHex, haveSwap];
@@ -199,17 +201,13 @@ static NSData *parseAndPatch(NSData *in, uint8_t k8, uint8_t hi) {
         if (kc == 0 || pos + (kc + vc) * 2 > n) return nil;
 
         NSMutableString *key = [NSMutableString string];
-        for (NSUInteger i = 0; i < kc; i++) {
-            uint8_t low = b[pos + i * 2];
-            [key appendFormat:@"%c", (uint8_t)(low + k8)];
-        }
+        for (NSUInteger i = 0; i < kc; i++)
+            [key appendFormat:@"%c", (uint8_t)(b[pos + i * 2] + k8)];
         pos += kc * 2;
 
         NSMutableString *val = [NSMutableString string];
-        for (NSUInteger i = 0; i < vc; i++) {
-            uint8_t low = b[pos + i * 2];
-            [val appendFormat:@"%c", (uint8_t)(low + k8)];
-        }
+        for (NSUInteger i = 0; i < vc; i++)
+            [val appendFormat:@"%c", (uint8_t)(b[pos + i * 2] + k8)];
         pos += vc * 2;
 
         if (![known containsObject:key]) return nil;
@@ -265,9 +263,10 @@ static NSData *buildPatchedBody(NSData *in) {
 
 #pragma mark - network hook
 
-static void note(NSURLRequest *req, NSData *body) {
+static void note(NSURLRequest *req, NSData *body, char path) {
     if (!req) return;
     if (![req.URL.path containsString:@"auth_v2"]) return;
+    gPath = path;
     NSData *b = body ?: req.HTTPBody;
     gHits++;
     gLastLen = (int)b.length;
@@ -276,15 +275,15 @@ static void note(NSURLRequest *req, NSData *body) {
     for (NSUInteger i = 0; i < b.length; i++) [hex appendFormat:@"%02x", p[i]];
     if (hex.length) gLastHex = [hex copy];
     NSString *head = [hex substringToIndex:MIN((NSUInteger)32, hex.length)];
-    logLine([NSString stringWithFormat:@"hit %d len=%lu nil=%d head=%@",
-             gHits, (unsigned long)b.length, b == nil, head]);
+    logLine([NSString stringWithFormat:@"hit %d path=%c len=%lu nil=%d head=%@",
+             gHits, path, (unsigned long)b.length, b == nil, head]);
     refresh();
 }
 
-static NSURLRequest *maybeSwap(NSURLRequest *req) {
+static NSURLRequest *maybeSwap(NSURLRequest *req, NSData *body) {
     if (!req) return req;
     if (![req.URL.path containsString:@"auth_v2"]) return req;
-    NSData *orig = req.HTTPBody;
+    NSData *orig = body ?: req.HTTPBody;
     NSData *out = orig.length ? buildPatchedBody(orig) : nil;
     if (out) gPatchedOk++;
     else out = gSwapBody;
@@ -308,33 +307,33 @@ static NSURLRequest *maybeSwap(NSURLRequest *req) {
 static IMP o_ch, o_del, o_plain, o_up, o_upd;
 
 static id h_ch(id self, SEL _cmd, NSURLRequest *req, void (^ch)(NSData *, NSURLResponse *, NSError *)) {
-    note(req, nil);
-    NSURLRequest *r = maybeSwap(req);
+    note(req, nil, 'c');
+    NSURLRequest *r = maybeSwap(req, nil);
     return ((id (*)(id, SEL, NSURLRequest *, void (^)(NSData *, NSURLResponse *, NSError *)))o_ch)(self, _cmd, r, ch);
 }
 
 static id h_del(id self, SEL _cmd, NSURLRequest *req, id del) {
-    note(req, nil);
-    NSURLRequest *r = maybeSwap(req);
+    note(req, nil, 'd');
+    NSURLRequest *r = maybeSwap(req, nil);
     return ((id (*)(id, SEL, NSURLRequest *, id))o_del)(self, _cmd, r, del);
 }
 
 static id h_plain(id self, SEL _cmd, NSURLRequest *req) {
-    note(req, nil);
-    NSURLRequest *r = maybeSwap(req);
+    note(req, nil, 'p');
+    NSURLRequest *r = maybeSwap(req, nil);
     return ((id (*)(id, SEL, NSURLRequest *))o_plain)(self, _cmd, r);
 }
 
 static id h_up(id self, SEL _cmd, NSURLRequest *req, NSData *data) {
-    note(req, data);
-    NSURLRequest *r = maybeSwap(req);
+    note(req, data, 'u');
+    NSURLRequest *r = maybeSwap(req, data);
     NSData *d = (r != req) ? r.HTTPBody : data;
     return ((id (*)(id, SEL, NSURLRequest *, NSData *))o_up)(self, _cmd, r, d);
 }
 
 static id h_upd(id self, SEL _cmd, NSURLRequest *req, NSData *data, id del) {
-    note(req, data);
-    NSURLRequest *r = maybeSwap(req);
+    note(req, data, 'U');
+    NSURLRequest *r = maybeSwap(req, data);
     NSData *d = (r != req) ? r.HTTPBody : data;
     return ((id (*)(id, SEL, NSURLRequest *, NSData *, id))o_upd)(self, _cmd, r, d, del);
 }
