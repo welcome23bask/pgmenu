@@ -35,37 +35,15 @@ jobs:
           dotnet "$DLL" "$BIN" "$META" "$OUTDIR" > log.txt 2>&1 || true
           echo "$OUTDIR" > outdir.txt
           ls -la "$OUTDIR" | grep dump.cs
-      - name: region
+      - name: classes
         run: |
           OUTDIR=$(cat outdir.txt)
-          N=$(grep -n "PGCompany.DeviceAttestation" "$OUTDIR/dump.cs" | head -1 | cut -d: -f1)
-          echo "start line: $N"
-          sed -n "${N},$((N+350))p" "$OUTDIR/dump.cs"
-      - name: addresses
-        run: |
-          OUTDIR=$(cat outdir.txt)
-          N=$(grep -n "PGCompany.DeviceAttestation" "$OUTDIR/dump.cs" | head -1 | cut -d: -f1)
-          NAMES=$(sed -n "${N},$((N+350))p" "$OUTDIR/dump.cs" | grep -oE "[A-Za-z_][A-Za-z0-9_]*\(" | tr -d '(' | sort -u | head -40)
-          for n in $NAMES; do grep -o "\"$n\":{[^}]*}" "$OUTDIR/script.json" | head -1; done
-      - name: literal
-        run: |
-          OUTDIR=$(cat outdir.txt)
-          grep -n -E "= 1412|1412;" "$OUTDIR/dump.cs" | head -20
-      - name: builder
-        run: |
-          OUTDIR=$(cat outdir.txt)
-          APP=$(ls -d "$PWD"/work/Payload/*.app)
-          META=$(find "$APP" -name global-metadata.dat | head -1)
-          echo "=== metadata string presence ==="
-          for s in app_check_status device_id cpu_cores auth_v2 apk_sig id_seed uniq_id; do printf "%s -> " "$s"; grep -a -c "$s" "$META" || true; done
-          echo "=== metadata byte offsets ==="
-          for s in auth_v2 app_check_status apk_sig uniq_id; do printf "%s @ " "$s"; grep -a -o -b "$s" "$META" | head -3 | tr '\n' ' '; echo; done
-          echo "=== dump.cs auth_v2 ==="
-          grep -n -B10 -A45 "auth_v2" "$OUTDIR/dump.cs" | head -160
-          echo "=== dump.cs device_id ==="
-          grep -n -B10 -A45 "device_id" "$OUTDIR/dump.cs" | head -160
-          echo "=== dump.cs cpu_cores ==="
-          grep -n -B10 -A45 "cpu_cores" "$OUTDIR/dump.cs" | head -160
+          echo "=== class matches ==="
+          grep -nE "^public (class|struct) .*(Player|Character|Camera|Weapon|Hitbox|Enemy|Bot)" "$OUTDIR/dump.cs" | head -80
+          echo "=== camera ==="
+          grep -n -A40 "^public class Camera " "$OUTDIR/dump.cs" | head -60
+          echo "=== player ==="
+          grep -n -A40 "^public class PlayerController" "$OUTDIR/dump.cs" | head -60
       - uses: actions/upload-artifact@v4
         if: always()
         with:
