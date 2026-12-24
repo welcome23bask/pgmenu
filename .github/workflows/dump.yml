@@ -34,16 +34,17 @@ jobs:
           OUTDIR="$(dirname "$DLL")"
           dotnet "$DLL" "$BIN" "$META" "$OUTDIR" > log.txt 2>&1 || true
           echo "$OUTDIR" > outdir.txt
-          ls -la "$OUTDIR" | grep dump.cs
       - name: classes
         run: |
           OUTDIR=$(cat outdir.txt)
-          echo "=== class matches ==="
-          grep -nE "^public (class|struct) .*(Player|Character|Camera|Weapon|Hitbox|Enemy|Bot)" "$OUTDIR/dump.cs" | head -80
-          echo "=== camera ==="
-          grep -n -A40 "^public class Camera " "$OUTDIR/dump.cs" | head -60
-          echo "=== player ==="
-          grep -n -A40 "^public class PlayerController" "$OUTDIR/dump.cs" | head -60
+          echo "=== Camera ==="
+          grep -nE "class Camera" "$OUTDIR/dump.cs" | head -20
+          echo "=== Photon ==="
+          grep -nE "^public class Photon" "$OUTDIR/dump.cs" | head -20
+          echo "=== Player-ish (no UI) ==="
+          grep -nE "^public (class|struct) [A-Za-z]*Player[A-Za-z]* " "$OUTDIR/dump.cs" | grep -v -iE "UI|Panel|Button|Banner|Window|Lobby|Grid|Cell|Scroll|Item|Popup|Popup|Icon|Label|Slot|Bar" | head -80
+          echo "=== PlayerView/Model/Entity ==="
+          grep -nE "^public (class|struct) .*(PlayerView|PlayerModel|PlayerEntity|PlayerObject|PlayerSync|PlayerNetwork|PlayerState|PlayerInfo|Entity)" "$OUTDIR/dump.cs" | head -60
       - uses: actions/upload-artifact@v4
         if: always()
         with:
