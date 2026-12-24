@@ -5,13 +5,18 @@
 #import <dlfcn.h>
 
 static UIWindow *gWin;
+static UIWindow *gMenuWin;
+static UIView *gPanel;
 static UILabel *gStatus;
+static UILabel *gEspLabel;
 static int gTries, gTokCalls, gStCalls, gInitCalls, gStrCalls;
 static int gPatched;
 static int gHits, gLastLen, gResps;
 static char gTokBuf[8192];
 static NSString *gLastHex;
 static char gPath = '-';
+static BOOL gEsp = NO;
+static BOOL gMenuOpen = NO;
 
 typedef void *(*str_new_t)(const char *);
 static str_new_t pStrNew;
@@ -19,6 +24,28 @@ static str_new_t pStrNew;
 static void refresh(void);
 static void logLine(NSString *s);
 static void logResp(NSData *d, NSURLResponse *r);
+
+@interface PGM : NSObject
+@end
+@implementation PGM
+- (void)toggle:(id)s {
+    gMenuOpen = !gMenuOpen;
+    BOOL open = gMenuOpen;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gPanel.hidden = !open;
+        gMenuWin.frame = open ? CGRectMake(10, 230, 214, 146) : CGRectMake(10, 230, 44, 44);
+    });
+}
+- (void)espChanged:(UISwitch *)sw {
+    gEsp = sw.isOn;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gEspLabel.textColor = gEsp ? [UIColor colorWithRed:0.0 green:0.85 blue:0.35 alpha:1.0]
+                                   : [UIColor colorWithRed:0.9 green:0.2 blue:0.2 alpha:1.0];
+    });
+    logLine([NSString stringWithFormat:@"esp=%d", gEsp]);
+}
+@end
+static PGM *gMenuTarget;
 
 @interface PGDlg : NSProxy
 {
@@ -109,24 +136,10 @@ static void patchSlot(uintptr_t base, uintptr_t rva, void *fn) {
     *slot = (uintptr_t)fn | 0x1000000000000ULL;
 }
 
-static void *tokStub(void *m) {
-    gTokCalls++;
-    return pStrNew(gTokBuf);
-}
-
-static long statusStub(void *m) {
-    gStCalls++;
-    return 1;
-}
-
-static void initStub(int v, void *m) {
-    gInitCalls++;
-}
-
-static void *strStub(void *m) {
-    gStrCalls++;
-    return NULL;
-}
+static void *tokStub(void *m) { gTokCalls++; return pStrNew(gTokBuf); }
+static long statusStub(void *m) { gStCalls++; return 1; }
+static void initStub(int v, void *m) { gInitCalls++; }
+static void *strStub(void *m) { gStrCalls++; return NULL; }
 
 static UIWindowScene *activeScene(void) {
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
@@ -140,15 +153,13 @@ static UIWindowScene *activeScene(void) {
 static void refresh(void) {
     int p = gPatched, t = gTokCalls, st = gStCalls, in = gInitCalls, sr = gStrCalls;
     int h = gHits, l = gLastLen, rs = gResps;
-    BOOL haveHex = (gLastHex.length > 0);
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v27 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v30 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
         NSString *b = [NSString stringWithFormat:@"hit %d len %d resp %d", h, l, rs];
-        NSString *c = [NSString stringWithFormat:@"hex %d", haveHex];
-        gStatus.text = [NSString stringWithFormat:@"%@\n%@\n%@", a, b, c];
+        gStatus.text = [NSString stringWithFormat:@"%@\n%@", a, b];
     });
 }
 
@@ -222,13 +233,7 @@ static void probePlayers(void) {
     ((void (*)(void *, void *))fld_static)(fld, &val);
     if (!val) { logLine(@"player list null"); return; }
     int32_t sz = *(int32_t *)((char *)val + 0x18);
-    void **items = *(void ***)((char *)val + 0x10);
-    logLine([NSString stringWithFormat:@"players=%d", sz]);
-    for (int i = 0; i < sz && i < 8; i++) {
-        void *p = items[i];
-        void *tr = *(void **)((char *)p + 0x488);
-        logLine([NSString stringWithFormat:@"p%d obj=%p tr=%p", i, p, tr]);
-    }
+    logLine([NSString stringWithFormat:@"players=%d esp=%d", sz, gEsp]);
 }
 
 #pragma mark - network hook
@@ -255,27 +260,22 @@ static id h_ch(id self, SEL _cmd, NSURLRequest *req, void (^ch)(NSData *, NSURLR
     note(req, nil, 'c');
     return ((id (*)(id, SEL, NSURLRequest *, void (^)(NSData *, NSURLResponse *, NSError *)))o_ch)(self, _cmd, req, ch);
 }
-
 static id h_del(id self, SEL _cmd, NSURLRequest *req, id del) {
     note(req, nil, 'd');
     return ((id (*)(id, SEL, NSURLRequest *, id))o_del)(self, _cmd, req, del);
 }
-
 static id h_plain(id self, SEL _cmd, NSURLRequest *req) {
     note(req, nil, 'p');
     return ((id (*)(id, SEL, NSURLRequest *))o_plain)(self, _cmd, req);
 }
-
 static id h_up(id self, SEL _cmd, NSURLRequest *req, NSData *data) {
     note(req, data, 'u');
     return ((id (*)(id, SEL, NSURLRequest *, NSData *))o_up)(self, _cmd, req, data);
 }
-
 static id h_upd(id self, SEL _cmd, NSURLRequest *req, NSData *data, id del) {
     note(req, data, 'U');
     return ((id (*)(id, SEL, NSURLRequest *, NSData *, id))o_upd)(self, _cmd, req, data, del);
 }
-
 static id h_sess(id self, SEL _cmd, NSURLSessionConfiguration *cfg, id del, NSOperationQueue *q) {
     id d = del ? [PGDlg wrap:del] : del;
     return ((id (*)(id, SEL, NSURLSessionConfiguration *, id, NSOperationQueue *))o_sess)(self, _cmd, cfg, d, q);
@@ -287,7 +287,6 @@ static void swizzle(Class c, SEL sel, IMP repl, IMP *store) {
     *store = method_getImplementation(m);
     method_setImplementation(m, repl);
 }
-
 static void swizzleClass(Class c, SEL sel, IMP repl, IMP *store) {
     Method m = class_getClassMethod(c, sel);
     if (!m) { logLine([NSString stringWithFormat:@"missing cls %@", NSStringFromSelector(sel)]); return; }
@@ -320,14 +319,50 @@ static void build(void) {
     gWin.rootViewController = [UIViewController new];
     gWin.rootViewController.view.userInteractionEnabled = NO;
     [gWin makeKeyAndVisible];
-    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 60)];
+    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 40)];
     gStatus.numberOfLines = 0;
     gStatus.backgroundColor = [UIColor colorWithWhite:0 alpha:0.7];
     gStatus.textColor = UIColor.greenColor;
-    gStatus.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    gStatus.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
     gStatus.text = @"...";
     gStatus.userInteractionEnabled = NO;
     [gWin.rootViewController.view addSubview:gStatus];
+
+    gMenuTarget = [PGM new];
+    gMenuWin = [[UIWindow alloc] initWithWindowScene:sc];
+    gMenuWin.windowLevel = UIWindowLevelAlert + 101;
+    gMenuWin.backgroundColor = UIColor.clearColor;
+    gMenuWin.frame = CGRectMake(10, 230, 44, 44);
+    gMenuWin.rootViewController = [UIViewController new];
+    gMenuWin.hidden = NO;
+
+    UIButton *m = [UIButton buttonWithType:UIButtonTypeSystem];
+    m.frame = CGRectMake(0, 0, 44, 44);
+    m.backgroundColor = [UIColor colorWithWhite:0 alpha:0.8];
+    [m setTitle:@"M" forState:UIControlStateNormal];
+    [m setTitleColor:UIColor.greenColor forState:UIControlStateNormal];
+    [m addTarget:gMenuTarget action:@selector(toggle:) forControlEvents:UIControlEventTouchUpInside];
+    [gMenuWin.rootViewController.view addSubview:m];
+
+    gPanel = [[UIView alloc] initWithFrame:CGRectMake(44, 0, 170, 146)];
+    gPanel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
+    gPanel.hidden = YES;
+    [gMenuWin.rootViewController.view addSubview:gPanel];
+
+    gEspLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 10, 80, 24)];
+    gEspLabel.text = @"ESP";
+    gEspLabel.textColor = gEsp ? [UIColor colorWithRed:0.0 green:0.85 blue:0.35 alpha:1.0]
+                               : [UIColor colorWithRed:0.9 green:0.2 blue:0.2 alpha:1.0];
+    gEspLabel.font = [UIFont systemFontOfSize:13];
+    [gPanel addSubview:gEspLabel];
+
+    UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectMake(90, 6, 51, 31)];
+    sw.on = gEsp;
+    sw.onTintColor = [UIColor colorWithRed:0.0 green:0.85 blue:0.35 alpha:1.0];
+    sw.tintColor = [UIColor colorWithRed:0.9 green:0.2 blue:0.2 alpha:1.0];
+    [sw addTarget:gMenuTarget action:@selector(espChanged:) forControlEvents:UIControlEventValueChanged];
+    [gPanel addSubview:sw];
+
     refresh();
     [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) { refresh(); }];
 }
@@ -339,6 +374,5 @@ __attribute__((constructor)) static void start(void) {
     tryPatch();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ probePlayers(); });
+    [NSTimer scheduledTimerWithTimeInterval:5.0 repeats:YES block:^(NSTimer *t) { probePlayers(); }];
 }
