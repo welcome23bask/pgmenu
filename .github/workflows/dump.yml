@@ -37,9 +37,7 @@ jobs:
       - name: classes
         run: |
           OUTDIR=$(cat outdir.txt)
-          N=$(awk 'NR<=71810 && /^public class/ {n=NR} END{print n}' "$OUTDIR/dump.cs")
-          echo "class starts at line $N"
-          sed -n "${N},$((N+80))p" "$OUTDIR/dump.cs"
+          grep -n -A120 "^public class Player_move_c" "$OUTDIR/dump.cs" | head -140
       - uses: actions/upload-artifact@v4
         if: always()
         with:
