@@ -34,15 +34,14 @@ jobs:
           OUTDIR="$(dirname "$DLL")"
           dotnet "$DLL" "$BIN" "$META" "$OUTDIR" > log.txt 2>&1 || true
           echo "$OUTDIR" > outdir.txt
-      - name: players
+      - name: owner
         run: |
           OUTDIR=$(cat outdir.txt)
-          echo "=== List<Player_move_c> ==="
-          grep -n "List<Player_move_c>" "$OUTDIR/dump.cs" | head -40
-          echo "=== Player_move_c[] ==="
-          grep -n "Player_move_c\[\]" "$OUTDIR/dump.cs" | head -40
-          echo "=== static Player_move_c ==="
-          grep -n "static Player_move_c" "$OUTDIR/dump.cs" | head -40
+          N=$(awk 'NR<=161161 && /^public class/ {n=NR} END{print n}' "$OUTDIR/dump.cs")
+          echo "class at $N"
+          sed -n "${N},$((N+60))p" "$OUTDIR/dump.cs"
+          echo "=== static accessor region ==="
+          sed -n '161240,161300p' "$OUTDIR/dump.cs"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
