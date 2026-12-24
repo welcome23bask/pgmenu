@@ -544,7 +544,9 @@ static void drawESP(void) {
             float dist  = sqrtf(v.x * v.x + v.z * v.z);
             float pitch = atan2f(v.y, dist) * 57.29578f;
 
-            float maxStep = 5.0f + (gSmooth / 100.0f) * 60.0f;
+            float s01 = gSmooth / 100.0f;
+            float maxStep = 0.5f + s01 * s01 * 60.0f;
+
             float dyaw = -(yaw - 90.0f);
             float dpit = -pitch;
             if (dyaw >  maxStep) dyaw =  maxStep;
