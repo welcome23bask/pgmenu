@@ -158,7 +158,7 @@ static void refresh(void) {
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v24 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v25 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
         NSString *b = [NSString stringWithFormat:@"hit %d len %d resp %d", h, l, rs];
         NSString *c = [NSString stringWithFormat:@"hex %d", haveHex];
@@ -185,14 +185,26 @@ static void tryPatch(void) {
 
 #pragma mark - App Attest
 
+static int gAttestTries;
+
 static void hookAttest(void) {
+    static BOOL done = NO;
+    if (done) return;
+    dlopen("/System/Library/Frameworks/DeviceCheck.framework/DeviceCheck", RTLD_NOW);
     Class c = NSClassFromString(@"DCAppAttestService");
-    if (!c) { logLine(@"no DCAppAttestService"); return; }
-    SEL s = @selector(isSupported);
-    Method m = class_getInstanceMethod(c, s);
+    if (!c) {
+        if (gAttestTries++ < 100)
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC),
+                           dispatch_get_main_queue(), ^{ hookAttest(); });
+        else
+            logLine(@"DCAppAttestService never appeared");
+        return;
+    }
+    Method m = class_getInstanceMethod(c, @selector(isSupported));
     if (!m) { logLine(@"no isSupported"); return; }
     IMP no = imp_implementationWithBlock(^BOOL(id _self) { return NO; });
     method_setImplementation(m, no);
+    done = YES;
     logLine(@"isSupported -> NO");
 }
 
