@@ -39,7 +39,7 @@ jobs:
           OUTDIR=$(cat outdir.txt)
           N=$(grep -n "class Player_move_c :" "$OUTDIR/dump.cs" | head -1 | cut -d: -f1)
           echo "line $N"
-          sed -n "${N},$((N+180))p" "$OUTDIR/dump.cs"
+          sed -n "$((N+180)),$((N+420))p" "$OUTDIR/dump.cs"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
