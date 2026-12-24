@@ -20,20 +20,6 @@ static void refresh(void);
 static void logLine(NSString *s);
 static void logResp(NSData *d, NSURLResponse *r);
 
-@interface PGTap : NSObject
-@end
-@implementation PGTap
-- (void)tap:(id)s {
-    if (gLastHex.length) {
-        UIPasteboard.generalPasteboard.string = gLastHex;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            gStatus.text = @"COPIED - paste it";
-        });
-    }
-}
-@end
-static PGTap *gTap;
-
 @interface PGDlg : NSProxy
 {
     id _t;
@@ -158,7 +144,7 @@ static void refresh(void) {
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v25 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v26 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
         NSString *b = [NSString stringWithFormat:@"hit %d len %d resp %d", h, l, rs];
         NSString *c = [NSString stringWithFormat:@"hex %d", haveHex];
@@ -293,17 +279,17 @@ static void build(void) {
     gWin = [[UIWindow alloc] initWithWindowScene:sc];
     gWin.windowLevel = UIWindowLevelAlert + 100;
     gWin.backgroundColor = UIColor.clearColor;
+    gWin.userInteractionEnabled = NO;
     gWin.rootViewController = [UIViewController new];
+    gWin.rootViewController.view.userInteractionEnabled = NO;
     [gWin makeKeyAndVisible];
-    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 90)];
+    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 60)];
     gStatus.numberOfLines = 0;
-    gStatus.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
+    gStatus.backgroundColor = [UIColor colorWithWhite:0 alpha:0.7];
     gStatus.textColor = UIColor.greenColor;
     gStatus.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
     gStatus.text = @"...";
-    gStatus.userInteractionEnabled = YES;
-    gTap = [PGTap new];
-    [gStatus addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:gTap action:@selector(tap:)]];
+    gStatus.userInteractionEnabled = NO;
     [gWin.rootViewController.view addSubview:gStatus];
     refresh();
     [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) { refresh(); }];
