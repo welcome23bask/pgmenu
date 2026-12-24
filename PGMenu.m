@@ -7,6 +7,7 @@
 static UIWindow *gWin;
 static UIWindow *gMenuWin;
 static UIView *gPanel;
+static UIView *gEspView;
 static UILabel *gStatus;
 static UILabel *gEspLabel;
 static int gTries, gTokCalls, gStCalls, gInitCalls, gStrCalls;
@@ -19,12 +20,30 @@ static BOOL gEsp = NO;
 static BOOL gMenuOpen = NO;
 static CGPoint gMenuOrigin;
 
+static CGRect gBoxes[32];
+static int gBoxCount;
+
 typedef void *(*str_new_t)(const char *);
 static str_new_t pStrNew;
 
 static void refresh(void);
 static void logLine(NSString *s);
 static void logResp(NSData *d, NSURLResponse *r);
+
+typedef struct { float x, y, z; } V3;
+
+@interface ESPView : UIView
+@end
+@implementation ESPView
+- (void)drawRect:(CGRect)r {
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) return;
+    CGContextSetLineWidth(ctx, 2.0);
+    CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithRed:1.0 green:0.2 blue:0.2 alpha:1.0].CGColor);
+    for (int i = 0; i < gBoxCount; i++)
+        CGContextStrokeRect(ctx, gBoxes[i]);
+}
+@end
 
 @interface PGM : NSObject
 @end
@@ -165,7 +184,7 @@ static void refresh(void) {
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v31 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v32 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
         NSString *b = [NSString stringWithFormat:@"hit %d len %d resp %d", h, l, rs];
         gStatus.text = [NSString stringWithFormat:@"%@\n%@", a, b];
@@ -214,35 +233,91 @@ static void hookAttest(void) {
     logLine(@"isSupported -> NO");
 }
 
-#pragma mark - il2cpp probe
+#pragma mark - il2cpp
 
-static void probePlayers(void) {
+static void *findClass(const char *ns, const char *name) {
     void *dom_get = dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
     void *asm_get = dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
     void *img_get = dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
     void *cls_from = dlsym(RTLD_DEFAULT, "il2cpp_class_from_name");
-    void *fld_from = dlsym(RTLD_DEFAULT, "il2cpp_class_get_field_from_name");
-    void *fld_static = dlsym(RTLD_DEFAULT, "il2cpp_field_static_get_value");
-    if (!dom_get || !asm_get || !img_get || !cls_from || !fld_from || !fld_static) {
-        logLine(@"il2cpp syms missing");
-        return;
-    }
+    if (!dom_get || !asm_get || !img_get || !cls_from) return NULL;
     void *dom = ((void *(*)(void))dom_get)();
     size_t n = 0;
     void **asms = ((void **(*)(void *, size_t *))asm_get)(dom, &n);
-    void *cls = NULL;
-    for (size_t i = 0; i < n && !cls; i++) {
+    for (size_t i = 0; i < n; i++) {
         void *img = ((void *(*)(void *))img_get)(asms[i]);
-        cls = ((void *(*)(void *, const char *, const char *))cls_from)(img, "", "丐丑丟丐丘丏丄丏丙");
+        void *c = ((void *(*)(void *, const char *, const char *))cls_from)(img, ns, name);
+        if (c) return c;
     }
-    if (!cls) { logLine(@"player list class not found"); return; }
+    return NULL;
+}
+
+static void *getList(void) {
+    void *cls = findClass("", "丐丑丟丐丘丏丄丏丙");
+    if (!cls) return NULL;
+    void *fld_from = dlsym(RTLD_DEFAULT, "il2cpp_class_get_field_from_name");
+    void *fld_static = dlsym(RTLD_DEFAULT, "il2cpp_field_static_get_value");
+    if (!fld_from || !fld_static) return NULL;
     void *fld = ((void *(*)(void *, const char *))fld_from)(cls, "下不丏丞下三丗与业");
-    if (!fld) { logLine(@"player list field not found"); return; }
+    if (!fld) return NULL;
     void *val = NULL;
     ((void (*)(void *, void *))fld_static)(fld, &val);
-    if (!val) { logLine(@"player list null"); return; }
-    int32_t sz = *(int32_t *)((char *)val + 0x18);
-    logLine([NSString stringWithFormat:@"players=%d esp=%d", sz, gEsp]);
+    return val;
+}
+
+static void drawESP(void) {
+    if (!gEsp) {
+        if (gBoxCount) { gBoxCount = 0; dispatch_async(dispatch_get_main_queue(), ^{ [gEspView setNeedsDisplay]; }); }
+        return;
+    }
+    void *list = getList();
+    if (!list) return;
+    int32_t sz = *(int32_t *)((char *)list + 0x18);
+    void **items = *(void ***)((char *)list + 0x10);
+    if (sz <= 0 || !items) return;
+
+    void *camCls = findClass("UnityEngine", "Camera");
+    void *trCls = findClass("UnityEngine", "Transform");
+    if (!camCls || !trCls) return;
+    void *m_from = dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
+    void *invoke = dlsym(RTLD_DEFAULT, "il2cpp_runtime_invoke");
+    if (!m_from || !invoke) return;
+
+    void *getMain = ((void *(*)(void *, const char *, int))m_from)(camCls, "get_main", 0);
+    void *w2s = ((void *(*)(void *, const char *, int))m_from)(camCls, "WorldToScreenPoint", 1);
+    void *getPos = ((void *(*)(void *, const char *, int))m_from)(trCls, "get_position", 0);
+    if (!getMain || !w2s || !getPos) return;
+
+    void *exc = NULL;
+    void *cam = ((void *(*)(void *, void *, void **, void **))invoke)(getMain, NULL, NULL, &exc);
+    if (!cam || exc) return;
+
+    CGFloat H = UIScreen.mainScreen.bounds.size.height;
+    CGFloat W = UIScreen.mainScreen.bounds.size.width;
+    int n = 0;
+    for (int i = 0; i < sz && n < 32; i++) {
+        void *p = items[i];
+        if (!p) continue;
+        void *tr = *(void **)((char *)p + 0x488);
+        if (!tr) continue;
+        void *ret = ((void *(*)(void *, void *, void **, void **))invoke)(getPos, tr, NULL, &exc);
+        if (!ret || exc) continue;
+        V3 pos = *(V3 *)ret;
+        void *args[1] = { &pos };
+        void *sret = ((void *(*)(void *, void *, void **, void **))invoke)(w2s, cam, args, &exc);
+        if (!sret || exc) continue;
+        V3 sp = *(V3 *)sret;
+        if (sp.z <= 0) continue;
+        float h = 1400.0f / sp.z;
+        if (h < 8) h = 8;
+        if (h > 220) h = 220;
+        float w = h * 0.45f;
+        float x = sp.x - w / 2;
+        float y = H - sp.y - h / 2;
+        gBoxes[n++] = CGRectMake(x, y, w, h);
+    }
+    gBoxCount = n;
+    dispatch_async(dispatch_get_main_queue(), ^{ [gEspView setNeedsDisplay]; });
 }
 
 #pragma mark - network hook
@@ -328,6 +403,12 @@ static void build(void) {
     gWin.rootViewController = [UIViewController new];
     gWin.rootViewController.view.userInteractionEnabled = NO;
     [gWin makeKeyAndVisible];
+
+    gEspView = [[ESPView alloc] initWithFrame:gWin.bounds];
+    gEspView.backgroundColor = UIColor.clearColor;
+    gEspView.userInteractionEnabled = NO;
+    [gWin.rootViewController.view addSubview:gEspView];
+
     gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 40)];
     gStatus.numberOfLines = 0;
     gStatus.backgroundColor = [UIColor colorWithWhite:0 alpha:0.7];
@@ -387,5 +468,5 @@ __attribute__((constructor)) static void start(void) {
     tryPatch();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
-    [NSTimer scheduledTimerWithTimeInterval:5.0 repeats:YES block:^(NSTimer *t) { probePlayers(); }];
+    [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *t) { drawESP(); }];
 }
