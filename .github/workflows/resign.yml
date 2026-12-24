@@ -14,31 +14,18 @@ jobs:
           TAG=$(gh release list --limit 100 | grep '^final-' | head -1 | awk '{print $1}')
           echo "tag=$TAG"
           gh release download "$TAG" -p 'final.ipa' -D .
-      - name: probe p12
-        run: |
-          echo "file:"; ls -la cert.p12; file cert.p12; head -c 40 cert.p12 | xxd | head -3
-          PW=$(cat pass.txt)
-          for p in "$PW" "" "1" "123456" "password"; do
-            echo "--- trying [$p]"
-            openssl pkcs12 -in cert.p12 -passin "pass:$p" -nokeys -out /dev/null 2>&1 | head -3
-          done
       - name: sign
         run: |
           set -e
           unzip -q final.ipa -d work
           APP=$(ls -d work/Payload/*.app)
+          PW=$(cat pass.txt)
+          openssl pkcs12 -in cert.p12 -passin "pass:$PW" -nodes -out key.pem 2>/dev/null
+          openssl pkcs12 -export -in key.pem -out cert2.p12 -passout pass:tmp 2>/dev/null
           security create-keychain -p tmp build.keychain
           security default-keychain -s build.keychain
           security unlock-keychain -p tmp build.keychain
-          PW=$(cat pass.txt)
-          OK=0
-          for p in "$PW" "" "1" "123456"; do
-            echo "--- import with [$p]"
-            if security import cert.p12 -k build.keychain -P "$p" -T /usr/bin/codesign -T /usr/bin/security 2>&1; then
-              OK=1; echo "imported with [$p]"; break
-            fi
-          done
-          if [ "$OK" = "0" ]; then echo "IMPORT FAILED FOR ALL PASSWORDS"; exit 1; fi
+          security import cert2.p12 -k build.keychain -P tmp -T /usr/bin/codesign -T /usr/bin/security
           security set-key-partition-list -S apple-tool:,apple: -s -k tmp build.keychain
           security cms -D -i cert.mobileprovision > prov.plist
           /usr/libexec/PlistBuddy -x -c 'Print :Entitlements' prov.plist > ent.plist
