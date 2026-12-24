@@ -37,14 +37,14 @@ jobs:
       - name: classes
         run: |
           OUTDIR=$(cat outdir.txt)
-          echo "=== Camera ==="
-          grep -nE "class Camera" "$OUTDIR/dump.cs" | head -20
-          echo "=== Photon ==="
-          grep -nE "^public class Photon" "$OUTDIR/dump.cs" | head -20
-          echo "=== Player-ish (no UI) ==="
-          grep -nE "^public (class|struct) [A-Za-z]*Player[A-Za-z]* " "$OUTDIR/dump.cs" | grep -v -iE "UI|Panel|Button|Banner|Window|Lobby|Grid|Cell|Scroll|Item|Popup|Popup|Icon|Label|Slot|Bar" | head -80
-          echo "=== PlayerView/Model/Entity ==="
-          grep -nE "^public (class|struct) .*(PlayerView|PlayerModel|PlayerEntity|PlayerObject|PlayerSync|PlayerNetwork|PlayerState|PlayerInfo|Entity)" "$OUTDIR/dump.cs" | head -60
+          echo "=== Character/Hero/Avatar/Pawn/Unit ==="
+          grep -nE "^public (class|struct) [A-Za-z]*(Character|Hero|Avatar|Pawn|Unit)[A-Za-z]* " "$OUTDIR/dump.cs" | grep -viE "UI|Panel|Window|Button|Icon|Cell|Item|Slot|Bar|Label|Popup|View|Select" | head -60
+          echo "=== Controller (non-UI) ==="
+          grep -nE "^public (class|struct) [A-Za-z]*Controller " "$OUTDIR/dump.cs" | grep -viE "UI|Panel|Window|Button|Icon|Cell|Item|Slot|Bar|Label|Popup|Input|Scene|Camera|Sound|Audio" | head -60
+          echo "=== Manager (non-UI) ==="
+          grep -nE "^public (class|struct) [A-Za-z]*Manager " "$OUTDIR/dump.cs" | grep -viE "UI|Panel|Window|Button|Icon|Cell|Item|Slot|Bar|Label|Popup|Sound|Audio|Scene|Photon|Store|Shop" | head -60
+          echo "=== classes containing PhotonView field ==="
+          grep -n -B2 "public PhotonView" "$OUTDIR/dump.cs" | head -40
       - uses: actions/upload-artifact@v4
         if: always()
         with:
