@@ -8,7 +8,6 @@ static UIWindow *gWin;
 static UIWindow *gMenuWin;
 static UIView *gPanel;
 static UIView *gEspView;
-static UILabel *gStatus;
 static UILabel *gEspLabel;
 static int gTries, gTokCalls, gStCalls, gInitCalls, gStrCalls;
 static int gPatched;
@@ -27,7 +26,6 @@ static int gEspTick;
 typedef void *(*str_new_t)(const char *);
 static str_new_t pStrNew;
 
-static void refresh(void);
 static void logLine(NSString *s);
 static void logResp(NSData *d, NSURLResponse *r);
 
@@ -146,7 +144,6 @@ static void logResp(NSData *d, NSURLResponse *r) {
     gResps++;
     logLine([NSString stringWithFormat:@"resp %ld len=%lu head=%@",
              (long)code, (unsigned long)d.length, hx]);
-    refresh();
 }
 
 static uintptr_t findUnity(void) {
@@ -179,19 +176,6 @@ static UIWindowScene *activeScene(void) {
     return nil;
 }
 
-static void refresh(void) {
-    int p = gPatched, t = gTokCalls, st = gStCalls, in = gInitCalls, sr = gStrCalls;
-    int h = gHits, l = gLastLen, rs = gResps;
-    char path = gPath;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v33 %c | p%d tok %d st %d init %d str %d",
-                       path, p, t, st, in, sr];
-        NSString *b = [NSString stringWithFormat:@"hit %d len %d resp %d", h, l, rs];
-        gStatus.text = [NSString stringWithFormat:@"%@\n%@", a, b];
-    });
-}
-
 static void tryPatch(void) {
     if (gPatched) return;
     if (!pStrNew) pStrNew = (str_new_t)dlsym(RTLD_DEFAULT, "il2cpp_string_new");
@@ -206,7 +190,6 @@ static void tryPatch(void) {
     patchSlot(base, 0xbbec6a8, (void *)initStub);
     patchSlot(base, 0xbbec6a0, (void *)strStub);
     gPatched = 1;
-    refresh();
 }
 
 #pragma mark - App Attest
@@ -268,7 +251,7 @@ static void *getList(void) {
 
 static void drawESP(void) {
     gEspTick++;
-    BOOL verbose = (gEspTick % 10) == 0;
+    BOOL v = (gEspTick % 10) == 0;
     if (!gEsp) {
         if (gBoxCount) {
             gBoxCount = 0;
@@ -281,17 +264,17 @@ static void drawESP(void) {
     if (attach && dom_get) ((void *(*)(void *))attach)(((void *(*)(void))dom_get)());
 
     void *list = getList();
-    if (verbose) logLine([NSString stringWithFormat:@"e1 list=%p", list]);
+    if (v) logLine([NSString stringWithFormat:@"e1 list=%p", list]);
     if (!list) return;
 
     int32_t sz = *(int32_t *)((char *)list + 0x18);
     void **items = *(void ***)((char *)list + 0x10);
-    if (verbose) logLine([NSString stringWithFormat:@"e2 sz=%d items=%p", sz, items]);
+    if (v) logLine([NSString stringWithFormat:@"e2 sz=%d", sz]);
     if (sz <= 0 || !items) return;
 
     void *camCls = findClass("UnityEngine", "Camera");
     void *trCls = findClass("UnityEngine", "Transform");
-    if (verbose) logLine([NSString stringWithFormat:@"e3 camCls=%p trCls=%p", camCls, trCls]);
+    if (v) logLine([NSString stringWithFormat:@"e3 camCls=%p trCls=%p", camCls, trCls]);
     if (!camCls || !trCls) return;
 
     void *m_from = dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
@@ -301,12 +284,12 @@ static void drawESP(void) {
     void *getMain = ((void *(*)(void *, const char *, int))m_from)(camCls, "get_main", 0);
     void *w2s = ((void *(*)(void *, const char *, int))m_from)(camCls, "WorldToScreenPoint", 1);
     void *getPos = ((void *(*)(void *, const char *, int))m_from)(trCls, "get_position", 0);
-    if (verbose) logLine([NSString stringWithFormat:@"e4 main=%p w2s=%p pos=%p", getMain, w2s, getPos]);
+    if (v) logLine([NSString stringWithFormat:@"e4 main=%p w2s=%p pos=%p", getMain, w2s, getPos]);
     if (!getMain || !w2s || !getPos) return;
 
     void *exc = NULL;
     void *cam = ((void *(*)(void *, void *, void **, void **))invoke)(getMain, NULL, NULL, &exc);
-    if (verbose) logLine([NSString stringWithFormat:@"e5 cam=%p exc=%p", cam, exc]);
+    if (v) logLine([NSString stringWithFormat:@"e5 cam=%p exc=%p", cam, exc]);
     if (!cam || exc) return;
 
     CGFloat H = UIScreen.mainScreen.bounds.size.height;
@@ -316,7 +299,7 @@ static void drawESP(void) {
         if (!p) continue;
         void *tr = *(void **)((char *)p + 0x488);
         if (!tr) continue;
-        if (verbose) logLine([NSString stringWithFormat:@"e6 p%d tr=%p", i, tr]);
+        if (v) logLine([NSString stringWithFormat:@"e6 i=%d p=%p tr=%p", i, p, tr]);
         exc = NULL;
         void *ret = ((void *(*)(void *, void *, void **, void **))invoke)(getPos, tr, NULL, &exc);
         if (!ret || exc) continue;
@@ -334,7 +317,7 @@ static void drawESP(void) {
         gBoxes[n++] = CGRectMake(sp.x - w / 2, H - sp.y - h / 2, w, h);
     }
     gBoxCount = n;
-    if (verbose) logLine([NSString stringWithFormat:@"e7 n=%d", n]);
+    if (v) logLine([NSString stringWithFormat:@"e7 n=%d", n]);
     dispatch_async(dispatch_get_main_queue(), ^{ [gEspView setNeedsDisplay]; });
 }
 
@@ -353,7 +336,6 @@ static void note(NSURLRequest *req, NSData *body, char path) {
     if (hex.length) gLastHex = [hex copy];
     logLine([NSString stringWithFormat:@"hit %d path=%c len=%lu",
              gHits, path, (unsigned long)b.length]);
-    refresh();
 }
 
 static IMP o_ch, o_del, o_plain, o_up, o_upd, o_sess;
@@ -427,15 +409,6 @@ static void build(void) {
     gEspView.userInteractionEnabled = NO;
     [gWin.rootViewController.view addSubview:gEspView];
 
-    gStatus = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, gWin.bounds.size.width - 20, 40)];
-    gStatus.numberOfLines = 0;
-    gStatus.backgroundColor = [UIColor colorWithWhite:0 alpha:0.7];
-    gStatus.textColor = UIColor.greenColor;
-    gStatus.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
-    gStatus.text = @"...";
-    gStatus.userInteractionEnabled = NO;
-    [gWin.rootViewController.view addSubview:gStatus];
-
     gMenuOrigin = CGPointMake(10, 230);
     gMenuTarget = [PGM new];
     gMenuWin = [[UIWindow alloc] initWithWindowScene:sc];
@@ -474,9 +447,6 @@ static void build(void) {
     sw.tintColor = [UIColor colorWithRed:0.9 green:0.2 blue:0.2 alpha:1.0];
     [sw addTarget:gMenuTarget action:@selector(espChanged:) forControlEvents:UIControlEventValueChanged];
     [gPanel addSubview:sw];
-
-    refresh();
-    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) { refresh(); }];
 }
 
 __attribute__((constructor)) static void start(void) {
