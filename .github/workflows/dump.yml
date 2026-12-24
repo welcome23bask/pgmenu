@@ -34,14 +34,15 @@ jobs:
           OUTDIR="$(dirname "$DLL")"
           dotnet "$DLL" "$BIN" "$META" "$OUTDIR" > log.txt 2>&1 || true
           echo "$OUTDIR" > outdir.txt
-      - name: owner
+      - name: anticheat
         run: |
           OUTDIR=$(cat outdir.txt)
-          N=$(awk 'NR<=161161 && /^public class/ {n=NR} END{print n}' "$OUTDIR/dump.cs")
-          echo "class at $N"
-          sed -n "${N},$((N+60))p" "$OUTDIR/dump.cs"
-          echo "=== static accessor region ==="
-          sed -n '161240,161300p' "$OUTDIR/dump.cs"
+          D="$OUTDIR/dump.cs"
+          echo "dump lines: $(wc -l < "$D")"
+          for k in AntiCheat CheatDetect DetectCheat Cheat Integrity Jailbreak JailBreak Frida Cycript Substrate Cydia Root Debugger Tamper Violation Suspicious SpeedHack TimeHack MemoryHack Honeypot Ban Report; do
+            echo "### $k"
+            grep -n -i -- "$k" "$D" | head -25 || true
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
