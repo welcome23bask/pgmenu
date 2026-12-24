@@ -149,25 +149,27 @@ static void *getList(void) {
     return val;
 }
 
-static void *gCamCls, *gTrCls, *gV3Cls, *gPlCls, *gBoolCls, *gBoundsCls;
-static void *gGetMain, *gW2S, *gGetPos, *gInvoke, *gGetTransform, *gLookAt;
+static void *gCamCls, *gTrCls, *gV3Cls, *gQuatCls, *gPlCls, *gBoolCls, *gBoundsCls;
+static void *gGetMain, *gW2S, *gGetPos, *gInvoke, *gGetTransform, *gLookRot, *gSetRot;
 static void *gPvCls, *gMIsMine, *gGetBounds, *gTcCls;
 static void *gTeamCtrl;
 static BOOL gMiscResolved;
 
 static BOOL resolveESP(void) {
     if (gGetMain && gW2S && gGetPos) return YES;
-    gCamCls = findClass("UnityEngine", "Camera");
-    gTrCls  = findClass("UnityEngine", "Transform");
-    gV3Cls  = findClass("UnityEngine", "Vector3");
-    gPlCls  = findClass("", "Player_move_c");
+    gCamCls  = findClass("UnityEngine", "Camera");
+    gTrCls   = findClass("UnityEngine", "Transform");
+    gV3Cls   = findClass("UnityEngine", "Vector3");
+    gQuatCls = findClass("UnityEngine", "Quaternion");
+    gPlCls   = findClass("", "Player_move_c");
     void *mf = dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
     gInvoke  = dlsym(RTLD_DEFAULT, "il2cpp_runtime_invoke");
     if (!gCamCls || !gTrCls || !mf || !gInvoke) return NO;
     gGetMain = ((void *(*)(void *, const char *, int))mf)(gCamCls, "get_main", 0);
     gW2S     = ((void *(*)(void *, const char *, int))mf)(gCamCls, "WorldToScreenPoint", 1);
     gGetPos  = ((void *(*)(void *, const char *, int))mf)(gTrCls, "get_position", 0);
-    gLookAt  = methodOn(gTrCls, "LookAt", 1);
+    if (gQuatCls) gLookRot = methodOn(gQuatCls, "LookRotation", 1);
+    gSetRot  = methodOn(gTrCls, "set_rotation", 1);
     return (gGetMain && gW2S && gGetPos);
 }
 
@@ -181,8 +183,8 @@ static void resolveMisc(void) {
     if (gPvCls) gMIsMine = methodOn(gPvCls, "get_isMine", 0);
     void *compCls = findClass("UnityEngine", "Component");
     if (compCls) gGetTransform = methodOn(compCls, "get_transform", 0);
-    logLine([NSString stringWithFormat:@"misc pv=%p mine=%p tc=%p look=%p gt=%p",
-             gPvCls, gMIsMine, gTcCls, gLookAt, gGetTransform]);
+    logLine([NSString stringWithFormat:@"misc pv=%p mine=%p tc=%p lookrot=%p setrot=%p gt=%p quat=%p",
+             gPvCls, gMIsMine, gTcCls, gLookRot, gSetRot, gGetTransform, gQuatCls]);
 }
 
 static V3 readV3(void *o) {
@@ -439,16 +441,30 @@ static void drawESP(void) {
     }
     gBoxCount = gEsp ? n : 0;
 
-    if (gAim && haveTarget && gLookAt && gGetTransform) {
+    if (gAim && haveTarget && gLookRot && gSetRot && gGetTransform) {
         exc = NULL;
         void *camTr = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetTransform, cam, NULL, &exc);
         if (camTr && !exc) {
-            void *args[1] = { &bestPos };
             exc = NULL;
-            ((void *(*)(void *, void *, void **, void **))gInvoke)(gLookAt, camTr, args, &exc);
-            if ((gTick % 30) == 0)
-                logLine([NSString stringWithFormat:@"aim tgt=%.1f %.1f %.1f d=%.0f exc=%p",
-                         bestPos.x, bestPos.y, bestPos.z, sqrtf(bestD), exc]);
+            void *rpos = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetPos, camTr, NULL, &exc);
+            if (rpos && !exc) {
+                V3 cp = readV3(rpos);
+                V3 dir = { bestPos.x - cp.x, bestPos.y - cp.y, bestPos.z - cp.z };
+                float len = sqrtf(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+                if (len > 0.0001f) { dir.x /= len; dir.y /= len; dir.z /= len; }
+                void *a1[1] = { &dir };
+                exc = NULL;
+                void *qr = ((void *(*)(void *, void *, void **, void **))gInvoke)(gLookRot, NULL, a1, &exc);
+                if (qr && !exc) {
+                    void *qdata = (gQuatCls && *(void **)qr == gQuatCls) ? (void *)((char *)qr + 0x10) : qr;
+                    void *a2[1] = { qdata };
+                    exc = NULL;
+                    ((void *(*)(void *, void *, void **, void **))gInvoke)(gSetRot, camTr, a2, &exc);
+                    if ((gTick % 30) == 0)
+                        logLine([NSString stringWithFormat:@"aim d=%.0f dir=%.2f %.2f %.2f exc=%p",
+                                 sqrtf(bestD), dir.x, dir.y, dir.z, exc]);
+                }
+            }
         }
     }
 
