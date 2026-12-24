@@ -212,7 +212,6 @@ static void *findTeamController(void) {
     void *clsType = dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
     void *typeObj = dlsym(RTLD_DEFAULT, "il2cpp_type_get_object");
     void *objCls  = findClass("UnityEngine", "Object");
-    void *resCls  = findClass("UnityEngine", "Resources");
     void *ty = NULL, *to = NULL, *tc = NULL;
     void *exc = NULL;
     int how = 0;
@@ -221,43 +220,27 @@ static void *findTeamController(void) {
         if (ty) to = ((void *(*)(void *))typeObj)(ty);
     }
     if (to && objCls) {
-        void *m1 = methodOn(objCls, "FindObjectOfType", 1);
-        if (m1) {
-            void *a[1] = { to };
+        void *m2 = methodOn(objCls, "FindObjectOfType", 2);
+        if (m2) {
+            uint8_t inc = 1;
+            void *a[2] = { to, &inc };
             exc = NULL;
-            void *r = ((void *(*)(void *, void *, void **, void **))gInvoke)(m1, NULL, a, &exc);
-            if (r && !exc && *(void **)r == gTcCls) { tc = r; how = 1; }
+            void *r = ((void *(*)(void *, void *, void **, void **))gInvoke)(m2, NULL, a, &exc);
+            if (r && !exc && *(void **)r == gTcCls) { tc = r; how = 2; }
         }
         if (!tc) {
-            void *m2 = methodOn(objCls, "FindObjectOfType", 2);
-            if (m2) {
-                uint8_t inc = 1;
-                void *a[2] = { to, &inc };
+            void *m1 = methodOn(objCls, "FindObjectOfType", 1);
+            if (m1) {
+                void *a[1] = { to };
                 exc = NULL;
-                void *r = ((void *(*)(void *, void *, void **, void **))gInvoke)(m2, NULL, a, &exc);
-                if (r && !exc && *(void **)r == gTcCls) { tc = r; how = 2; }
-            }
-        }
-    }
-    if (!tc && to && resCls) {
-        void *m3 = methodOn(resCls, "FindObjectsOfTypeAll", 1);
-        if (m3) {
-            void *a[1] = { to };
-            exc = NULL;
-            void *arr = ((void *(*)(void *, void *, void **, void **))gInvoke)(m3, NULL, a, &exc);
-            if (arr && !exc) {
-                int32_t n = *(int32_t *)((char *)arr + 0x18);
-                void **it = (void **)((char *)arr + 0x20);
-                for (int i = 0; i < n && i < 64; i++) {
-                    if (it[i] && *(void **)it[i] == gTcCls) { tc = it[i]; how = 3; break; }
-                }
+                void *r = ((void *(*)(void *, void *, void **, void **))gInvoke)(m1, NULL, a, &exc);
+                if (r && !exc && *(void **)r == gTcCls) { tc = r; how = 1; }
             }
         }
     }
     if (!tc) {
         if ((gTick % 60) == 0)
-            logLine([NSString stringWithFormat:@"ftc fail ct=%p to=%p obj=%p res=%p ty=%p tobj=%p exc=%p",
-                     clsType, typeObj, objCls, resCls, ty, to, exc]);
+            logLine([NSString stringWithFormat:@"ftc fail ct=%p to=%p obj=%p exc=%p", clsType, typeObj, objCls, exc]);
         return NULL;
     }
     gTeamCtrl = tc;
@@ -265,11 +248,17 @@ static void *findTeamController(void) {
     return tc;
 }
 
+static int listSize(void *list) {
+    if (!list) return -1;
+    int32_t sz = *(int32_t *)((char *)list + 0x18);
+    return (sz < 0 || sz > 512) ? -1 : sz;
+}
+
 static int inList(void *list, void *p) {
     if (!list || !p) return 0;
     int32_t sz = *(int32_t *)((char *)list + 0x18);
     void *arr  = *(void **)((char *)list + 0x10);
-    if (sz <= 0 || !arr || sz > 128) return 0;
+    if (sz <= 0 || !arr || sz > 512) return 0;
     void **it = (void **)((char *)arr + 0x20);
     for (int i = 0; i < sz; i++) if (it[i] == p) return 1;
     return 0;
@@ -285,15 +274,28 @@ static void refreshState(void **items, int32_t sz) {
     void *tc = findTeamController();
     void *l1 = tc ? *(void **)((char *)tc + 0x20) : NULL;   /* firstTeamPlayers  */
     void *l2 = tc ? *(void **)((char *)tc + 0x28) : NULL;   /* secondTeamPlayers */
+    void *t1 = tc ? *(void **)((char *)tc + 0x30) : NULL;   /* firstTeamTables   */
+    void *t2 = tc ? *(void **)((char *)tc + 0x38) : NULL;   /* secondTeamTables  */
+    int l1n = listSize(l1), l2n = listSize(l2), t1n = listSize(t1), t2n = listSize(t2);
     for (int i = 0; i < sz && i < 64; i++) {
         gTeamOf[i] = 0;
         void *p = items[i];
         if (!p || (gPlCls && *(void **)p != gPlCls)) continue;
-        if (inList(l1, p)) gTeamOf[i] = 1;
-        else if (inList(l2, p)) gTeamOf[i] = 2;
+        if (l1n > 0 && inList(l1, p)) gTeamOf[i] = 1;
+        else if (l2n > 0 && inList(l2, p)) gTeamOf[i] = 2;
+        else if (t1n > 0 || t2n > 0) {
+            void *nst = *(void **)((char *)p + 0x790);
+            if (nst) {
+                if (inList(t1, nst)) gTeamOf[i] = 1;
+                else if (inList(t2, nst)) gTeamOf[i] = 2;
+            }
+        }
         if (gMeIdx < 0 && isMineOf(p)) gMeIdx = i;
     }
     gMyTeam = (gMeIdx >= 0) ? gTeamOf[gMeIdx] : 0;
+    if ((gTick % 30) == 0)
+        logLine([NSString stringWithFormat:@"rs l1=%d l2=%d t1=%d t2=%d me=%d my=%d",
+                 l1n, l2n, t1n, t2n, gMeIdx, gMyTeam]);
 }
 
 static void drawESP(void) {
@@ -362,6 +364,20 @@ static void drawESP(void) {
                         if (r > 0.15f && r < 1.5f) wRatio = r;
                         src = 3;
                     }
+                }
+            }
+        }
+        if (src == 3) {   /* extend to the top of the head */
+            void *hcol = *(void **)((char *)p + 0x1C0);
+            V3 hc, he;
+            if (hcol && boundsOf(hcol, &hc, &he)) {
+                V3 hw = { hc.x, hc.y + he.y, hc.z };
+                void *ah[1] = { &hw };
+                exc = NULL;
+                void *sh = ((void *(*)(void *, void *, void **, void **))gInvoke)(gW2S, cam, ah, &exc);
+                if (sh && !exc) {
+                    V3 hs = readV3(sh);
+                    if (hs.z > 0.001f && hs.y / sc > top) top = hs.y / sc;
                 }
             }
         }
