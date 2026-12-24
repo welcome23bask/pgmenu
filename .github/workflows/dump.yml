@@ -37,11 +37,9 @@ jobs:
       - name: classes
         run: |
           OUTDIR=$(cat outdir.txt)
-          echo "=== matches ==="
-          grep -n "class Player_move_c" "$OUTDIR/dump.cs" | head -10
-          N=$(grep -n "class Player_move_c" "$OUTDIR/dump.cs" | head -1 | cut -d: -f1)
-          echo "=== body from $N ==="
-          sed -n "${N},$((N+150))p" "$OUTDIR/dump.cs"
+          N=$(grep -n "class Player_move_c :" "$OUTDIR/dump.cs" | head -1 | cut -d: -f1)
+          echo "line $N"
+          sed -n "${N},$((N+180))p" "$OUTDIR/dump.cs"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
