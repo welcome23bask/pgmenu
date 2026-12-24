@@ -34,18 +34,15 @@ jobs:
           OUTDIR="$(dirname "$DLL")"
           dotnet "$DLL" "$BIN" "$META" "$OUTDIR" > log.txt 2>&1 || true
           echo "$OUTDIR" > outdir.txt
-      - name: team2
+      - name: team3
         run: |
           OUTDIR=$(cat outdir.txt)
           D="$OUTDIR/dump.cs"
-          echo "### classes holding team lists"
-          grep -n "List<NetworkStartTable>" "$D" | head -30 || true
-          echo "### NetworkStartTable class"
-          N=$(grep -n "class NetworkStartTable " "$D" | head -1 | cut -d: -f1)
-          echo "NST at $N"
-          if [ -n "$N" ]; then sed -n "${N},$((N+110))p" "$D"; fi
-          echo "### photon player class"
-          grep -n "isMasterClient\|customProperties\|actorID" "$D" | head -20 || true
+          for L in 208973 172075 25871; do
+            S=$(awk -v l="$L" 'NR<=l && /^(public|internal) (sealed |abstract |static )?class/ {n=NR} END{print n}' "$D")
+            echo "### line $L -> class at $S"
+            sed -n "${S},$((S+45))p" "$D"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
