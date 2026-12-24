@@ -8,14 +8,13 @@ static UIWindow *gWin;
 static UILabel *gStatus;
 static int gTries, gTokCalls, gStCalls, gInitCalls, gStrCalls;
 static int gPatched;
-static int gHits, gLastLen, gSwaps, gResps;
+static int gHits, gLastLen, gResps;
 static char gTokBuf[8192];
 static NSString *gLastHex;
 static char gPath = '-';
 
 typedef void *(*str_new_t)(const char *);
 static str_new_t pStrNew;
-static NSData *gSwapBody;
 
 static void refresh(void);
 static void logLine(NSString *s);
@@ -108,75 +107,6 @@ static void logResp(NSData *d, NSURLResponse *r) {
     refresh();
 }
 
-static NSData *parseHex(NSString *h) {
-    if (!h.length) return nil;
-    NSMutableString *clean = [NSMutableString string];
-    for (NSUInteger i = 0; i < h.length; i++) {
-        unichar c = [h characterAtIndex:i];
-        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))
-            [clean appendFormat:@"%c", c];
-    }
-    if (clean.length < 2 || (clean.length % 2)) return nil;
-    NSMutableData *d = [NSMutableData dataWithCapacity:clean.length / 2];
-    for (NSUInteger i = 0; i < clean.length; i += 2) {
-        unsigned v = 0;
-        NSScanner *sc = [NSScanner scannerWithString:[clean substringWithRange:NSMakeRange(i, 2)]];
-        [sc scanHexInt:&v];
-        uint8_t b = (uint8_t)v;
-        [d appendBytes:&b length:1];
-    }
-    return [d copy];
-}
-
-static BOOL looksHex(NSString *s) {
-    if (s.length < 100) return NO;
-    NSUInteger n = MIN(s.length, (NSUInteger)400);
-    for (NSUInteger i = 0; i < n; i++) {
-        unichar c = [s characterAtIndex:i];
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
-              (c >= 'A' && c <= 'F') || c == '\n' || c == '\r' || c == ' '))
-            return NO;
-    }
-    return YES;
-}
-
-static void loadLocalSwap(void) {
-    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    NSData *d = [NSData dataWithContentsOfFile:[docs stringByAppendingPathComponent:@"pgbody.bin"]];
-    if (!d.length) {
-        NSString *h = [NSString stringWithContentsOfFile:[docs stringByAppendingPathComponent:@"pgbody.hex"]
-                                               encoding:NSUTF8StringEncoding error:nil];
-        if (h.length) d = parseHex(h);
-    } else {
-        NSString *s = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
-        if (s && looksHex(s)) {
-            NSData *p = parseHex(s);
-            if (p.length) d = p;
-        }
-    }
-    if (d.length) {
-        gSwapBody = d;
-        logLine([NSString stringWithFormat:@"local body len=%lu", (unsigned long)d.length]);
-    }
-}
-
-static void fetchSwap(void) {
-    if (gSwapBody) return;
-    NSURL *u = [NSURL URLWithString:@"https://raw.githubusercontent.com/welcome23bask/pgmenu/main/pgbody.hex"];
-    [[[NSURLSession sharedSession] dataTaskWithURL:u
-        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-            if (!d.length) return;
-            NSString *h = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
-            NSData *parsed = parseHex(h);
-            if (parsed.length) {
-                gSwapBody = parsed;
-                logLine([NSString stringWithFormat:@"swap body fetched len=%lu",
-                         (unsigned long)parsed.length]);
-                refresh();
-            }
-        }] resume];
-}
-
 static uintptr_t findUnity(void) {
     for (uint32_t i = 0; i < _dyld_image_count(); i++) {
         const char *n = _dyld_get_image_name(i);
@@ -223,17 +153,15 @@ static UIWindowScene *activeScene(void) {
 
 static void refresh(void) {
     int p = gPatched, t = gTokCalls, st = gStCalls, in = gInitCalls, sr = gStrCalls;
-    int h = gHits, l = gLastLen, sw = gSwaps, rs = gResps;
+    int h = gHits, l = gLastLen, rs = gResps;
     BOOL haveHex = (gLastHex.length > 0);
-    BOOL haveSwap = (gSwapBody.length > 0);
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v23 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v24 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
-        NSString *b = [NSString stringWithFormat:@"hit %d len %d swap %d resp %d",
-                       h, l, sw, rs];
-        NSString *c = [NSString stringWithFormat:@"hex %d swapbody %d", haveHex, haveSwap];
+        NSString *b = [NSString stringWithFormat:@"hit %d len %d resp %d", h, l, rs];
+        NSString *c = [NSString stringWithFormat:@"hex %d", haveHex];
         gStatus.text = [NSString stringWithFormat:@"%@\n%@\n%@", a, b, c];
     });
 }
@@ -255,6 +183,19 @@ static void tryPatch(void) {
     refresh();
 }
 
+#pragma mark - App Attest
+
+static void hookAttest(void) {
+    Class c = NSClassFromString(@"DCAppAttestService");
+    if (!c) { logLine(@"no DCAppAttestService"); return; }
+    SEL s = @selector(isSupported);
+    Method m = class_getInstanceMethod(c, s);
+    if (!m) { logLine(@"no isSupported"); return; }
+    IMP no = imp_implementationWithBlock(^BOOL(id _self) { return NO; });
+    method_setImplementation(m, no);
+    logLine(@"isSupported -> NO");
+}
+
 #pragma mark - network hook
 
 static void note(NSURLRequest *req, NSData *body, char path) {
@@ -273,51 +214,31 @@ static void note(NSURLRequest *req, NSData *body, char path) {
     refresh();
 }
 
-static NSURLRequest *maybeSwap(NSURLRequest *req, NSData *body) {
-    if (!req) return req;
-    if (![req.URL.path containsString:@"auth_v2"]) return req;
-    NSData *out = gSwapBody;
-    if (!out) return req;
-    NSMutableURLRequest *m = [req mutableCopy];
-    m.HTTPBody = out;
-    NSString *cl = [NSString stringWithFormat:@"%lu", (unsigned long)out.length];
-    [m setValue:cl forHTTPHeaderField:@"Content-Length"];
-    gSwaps++;
-    return m;
-}
-
 static IMP o_ch, o_del, o_plain, o_up, o_upd, o_sess;
 
 static id h_ch(id self, SEL _cmd, NSURLRequest *req, void (^ch)(NSData *, NSURLResponse *, NSError *)) {
     note(req, nil, 'c');
-    NSURLRequest *r = maybeSwap(req, nil);
-    return ((id (*)(id, SEL, NSURLRequest *, void (^)(NSData *, NSURLResponse *, NSError *)))o_ch)(self, _cmd, r, ch);
+    return ((id (*)(id, SEL, NSURLRequest *, void (^)(NSData *, NSURLResponse *, NSError *)))o_ch)(self, _cmd, req, ch);
 }
 
 static id h_del(id self, SEL _cmd, NSURLRequest *req, id del) {
     note(req, nil, 'd');
-    NSURLRequest *r = maybeSwap(req, nil);
-    return ((id (*)(id, SEL, NSURLRequest *, id))o_del)(self, _cmd, r, del);
+    return ((id (*)(id, SEL, NSURLRequest *, id))o_del)(self, _cmd, req, del);
 }
 
 static id h_plain(id self, SEL _cmd, NSURLRequest *req) {
     note(req, nil, 'p');
-    NSURLRequest *r = maybeSwap(req, nil);
-    return ((id (*)(id, SEL, NSURLRequest *))o_plain)(self, _cmd, r);
+    return ((id (*)(id, SEL, NSURLRequest *))o_plain)(self, _cmd, req);
 }
 
 static id h_up(id self, SEL _cmd, NSURLRequest *req, NSData *data) {
     note(req, data, 'u');
-    NSURLRequest *r = maybeSwap(req, data);
-    NSData *d = (r != req) ? r.HTTPBody : data;
-    return ((id (*)(id, SEL, NSURLRequest *, NSData *))o_up)(self, _cmd, r, d);
+    return ((id (*)(id, SEL, NSURLRequest *, NSData *))o_up)(self, _cmd, req, data);
 }
 
 static id h_upd(id self, SEL _cmd, NSURLRequest *req, NSData *data, id del) {
     note(req, data, 'U');
-    NSURLRequest *r = maybeSwap(req, data);
-    NSData *d = (r != req) ? r.HTTPBody : data;
-    return ((id (*)(id, SEL, NSURLRequest *, NSData *, id))o_upd)(self, _cmd, r, d, del);
+    return ((id (*)(id, SEL, NSURLRequest *, NSData *, id))o_upd)(self, _cmd, req, data, del);
 }
 
 static id h_sess(id self, SEL _cmd, NSURLSessionConfiguration *cfg, id del, NSOperationQueue *q) {
@@ -378,8 +299,7 @@ static void build(void) {
 
 __attribute__((constructor)) static void start(void) {
     loadTok();
-    loadLocalSwap();
-    fetchSwap();
+    hookAttest();
     installNetHooks();
     tryPatch();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
