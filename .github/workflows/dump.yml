@@ -34,25 +34,19 @@ jobs:
           OUTDIR="$(dirname "$DLL")"
           dotnet "$DLL" "$BIN" "$META" "$OUTDIR" > log.txt 2>&1 || true
           echo "$OUTDIR" > outdir.txt
-      - name: teams
+      - name: teamclass
         run: |
           OUTDIR=$(cat outdir.txt)
           D="$OUTDIR/dump.cs"
-          echo "dump lines: $(wc -l < "$D")"
-          echo "### NetworkStartTable"
-          grep -n -A 80 "class NetworkStartTable" "$D" | head -100 || true
-          echo "### GetTeam / SetTeam"
-          grep -n "GetTeam\|SetTeam\|get_team" "$D" | head -30 || true
-          echo "### PhotonView fields"
-          grep -n -A 30 "class PhotonView " "$D" | head -40 || true
-      - name: anticheat
-        run: |
-          OUTDIR=$(cat outdir.txt)
-          D="$OUTDIR/dump.cs"
-          for k in AntiCheat CheatDetect DetectCheat Cheat Integrity Jailbreak JailBreak Frida Cycript Substrate Cydia Root Debugger Tamper Violation Suspicious SpeedHack TimeHack MemoryHack Honeypot Ban Report; do
-            echo "### $k"
-            grep -n -i -- "$k" "$D" | head -25 || true
-          done
+          L=$(grep -n "get_teamOnePlayersAlive" "$D" | head -1 | cut -d: -f1)
+          echo "hit line: $L"
+          if [ -n "$L" ]; then
+            S=$(awk -v l="$L" 'NR<=l && /^(public|internal) (sealed |abstract |static )?class/ {n=NR} END{print n}' "$D")
+            echo "class starts at $S"
+            sed -n "${S},$((S+150))p" "$D"
+          fi
+          echo "### team symbols"
+          grep -n -i "teamOne\|teamTwo\|team1\|team2\|TeamRed\|TeamBlue" "$D" | head -60 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
