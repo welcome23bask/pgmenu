@@ -34,19 +34,15 @@ jobs:
           OUTDIR="$(dirname "$DLL")"
           dotnet "$DLL" "$BIN" "$META" "$OUTDIR" > log.txt 2>&1 || true
           echo "$OUTDIR" > outdir.txt
-      - name: teamclass
+      - name: teamlists
         run: |
           OUTDIR=$(cat outdir.txt)
           D="$OUTDIR/dump.cs"
-          L=$(grep -n "get_teamOnePlayersAlive" "$D" | head -1 | cut -d: -f1)
-          echo "hit line: $L"
-          if [ -n "$L" ]; then
-            S=$(awk -v l="$L" 'NR<=l && /^(public|internal) (sealed |abstract |static )?class/ {n=NR} END{print n}' "$D")
-            echo "class starts at $S"
-            sed -n "${S},$((S+150))p" "$D"
-          fi
-          echo "### team symbols"
-          grep -n -i "teamOne\|teamTwo\|team1\|team2\|TeamRed\|TeamBlue" "$D" | head -60 || true
+          S=$(awk 'NR<=287035 && /^(public|internal) (sealed |abstract |static )?class/ {n=NR} END{print n}' "$D")
+          echo "class starts at $S"
+          sed -n "${S},$((S+120))p" "$D"
+          echo "### statics of that class"
+          sed -n "${S},$((S+120))p" "$D" | grep -n "static" || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
