@@ -150,7 +150,7 @@ static void *getList(void) {
 }
 
 static void *gCamCls, *gTrCls, *gV3Cls, *gQuatCls, *gPlCls, *gBoolCls, *gBoundsCls;
-static void *gGetMain, *gW2S, *gGetPos, *gInvoke, *gGetTransform, *gLookRot, *gSetRot;
+static void *gGetMain, *gW2S, *gGetPos, *gInvoke, *gGetTransform, *gRotate3, *gInvPt;
 static void *gPvCls, *gMIsMine, *gGetBounds, *gTcCls;
 static void *gTeamCtrl;
 static BOOL gMiscResolved;
@@ -168,8 +168,8 @@ static BOOL resolveESP(void) {
     gGetMain = ((void *(*)(void *, const char *, int))mf)(gCamCls, "get_main", 0);
     gW2S     = ((void *(*)(void *, const char *, int))mf)(gCamCls, "WorldToScreenPoint", 1);
     gGetPos  = ((void *(*)(void *, const char *, int))mf)(gTrCls, "get_position", 0);
-    if (gQuatCls) gLookRot = methodOn(gQuatCls, "LookRotation", 1);
-    gSetRot  = methodOn(gTrCls, "set_rotation", 1);
+    gRotate3 = methodOn(gTrCls, "Rotate", 3);
+    gInvPt   = methodOn(gTrCls, "InverseTransformPoint", 1);
     return (gGetMain && gW2S && gGetPos);
 }
 
@@ -183,8 +183,8 @@ static void resolveMisc(void) {
     if (gPvCls) gMIsMine = methodOn(gPvCls, "get_isMine", 0);
     void *compCls = findClass("UnityEngine", "Component");
     if (compCls) gGetTransform = methodOn(compCls, "get_transform", 0);
-    logLine([NSString stringWithFormat:@"misc pv=%p mine=%p tc=%p lookrot=%p setrot=%p gt=%p quat=%p",
-             gPvCls, gMIsMine, gTcCls, gLookRot, gSetRot, gGetTransform, gQuatCls]);
+    logLine([NSString stringWithFormat:@"misc pv=%p mine=%p tc=%p rot=%p inv=%p gt=%p",
+             gPvCls, gMIsMine, gTcCls, gRotate3, gInvPt, gGetTransform]);
 }
 
 static V3 readV3(void *o) {
@@ -275,12 +275,14 @@ static int inList(void *list, void *p) {
 }
 
 static int gTeamOf[64], gMyTeam, gMeIdx = -1, gListSz = -1, gRefTick = -9999;
+static void *gMeTr;
 
 static void refreshState(void **items, int32_t sz) {
     if (gListSz == sz && (gTick - gRefTick) < 15) return;
     gListSz = sz;
     gRefTick = gTick;
     gMeIdx = -1;
+    gMeTr = NULL;
     void *tc = findTeamController();
     void *l1 = tc ? *(void **)((char *)tc + 0x20) : NULL;
     void *l2 = tc ? *(void **)((char *)tc + 0x28) : NULL;
@@ -300,7 +302,10 @@ static void refreshState(void **items, int32_t sz) {
                 else if (inList(t2, nst)) gTeamOf[i] = 2;
             }
         }
-        if (gMeIdx < 0 && isMineOf(p)) gMeIdx = i;
+        if (gMeIdx < 0 && isMineOf(p)) {
+            gMeIdx = i;
+            gMeTr = *(void **)((char *)p + 0x488);
+        }
     }
     gMyTeam = (gMeIdx >= 0) ? gTeamOf[gMeIdx] : 0;
 }
@@ -441,29 +446,29 @@ static void drawESP(void) {
     }
     gBoxCount = gEsp ? n : 0;
 
-    if (gAim && haveTarget && gLookRot && gSetRot && gGetTransform) {
+    if (gAim && haveTarget && gRotate3 && gInvPt && gGetTransform && gMeTr) {
         exc = NULL;
         void *camTr = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetTransform, cam, NULL, &exc);
         if (camTr && !exc) {
+            void *a1[1] = { &bestPos };
             exc = NULL;
-            void *rpos = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetPos, camTr, NULL, &exc);
-            if (rpos && !exc) {
-                V3 cp = readV3(rpos);
-                V3 dir = { bestPos.x - cp.x, bestPos.y - cp.y, bestPos.z - cp.z };
-                float len = sqrtf(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
-                if (len > 0.0001f) { dir.x /= len; dir.y /= len; dir.z /= len; }
-                void *a1[1] = { &dir };
+            void *lv = ((void *(*)(void *, void *, void **, void **))gInvoke)(gInvPt, camTr, a1, &exc);
+            if (lv && !exc) {
+                V3 v = readV3(lv);
+                float yaw   = atan2f(v.z, v.x) * 57.29578f;
+                float dist  = sqrtf(v.x * v.x + v.z * v.z);
+                float pitch = atan2f(v.y, dist) * 57.29578f;
+                float px = -pitch, py = 0.0f, pz = 0.0f;
+                void *ap[3] = { &px, &py, &pz };
                 exc = NULL;
-                void *qr = ((void *(*)(void *, void *, void **, void **))gInvoke)(gLookRot, NULL, a1, &exc);
-                if (qr && !exc) {
-                    void *qdata = (gQuatCls && *(void **)qr == gQuatCls) ? (void *)((char *)qr + 0x10) : qr;
-                    void *a2[1] = { qdata };
-                    exc = NULL;
-                    ((void *(*)(void *, void *, void **, void **))gInvoke)(gSetRot, camTr, a2, &exc);
-                    if ((gTick % 30) == 0)
-                        logLine([NSString stringWithFormat:@"aim d=%.0f dir=%.2f %.2f %.2f exc=%p",
-                                 sqrtf(bestD), dir.x, dir.y, dir.z, exc]);
-                }
+                ((void *(*)(void *, void *, void **, void **))gInvoke)(gRotate3, camTr, ap, &exc);
+                float rx = 0.0f, ry = -(yaw - 90.0f), rz = 0.0f;
+                void *ar[3] = { &rx, &ry, &rz };
+                void *exc2 = NULL;
+                ((void *(*)(void *, void *, void **, void **))gInvoke)(gRotate3, gMeTr, ar, &exc2);
+                if ((gTick % 30) == 0)
+                    logLine([NSString stringWithFormat:@"aim pitch=%.1f yaw=%.1f d=%.0f e1=%p e2=%p",
+                             pitch, yaw, sqrtf(bestD), exc, exc2]);
             }
         }
     }
