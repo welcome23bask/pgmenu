@@ -149,19 +149,18 @@ static void *getList(void) {
     return val;
 }
 
-static void *gCamCls, *gTrCls, *gV3Cls, *gQuatCls, *gPlCls, *gBoolCls, *gBoundsCls;
+static void *gCamCls, *gTrCls, *gV3Cls, *gPlCls, *gBoolCls, *gBoundsCls, *gDmgCls;
 static void *gGetMain, *gW2S, *gGetPos, *gInvoke, *gGetTransform, *gRotate3, *gInvPt;
-static void *gPvCls, *gMIsMine, *gGetBounds, *gTcCls;
+static void *gPvCls, *gMIsMine, *gGetBounds, *gTcCls, *gMIsEnemyTo, *gMIsDead;
 static void *gTeamCtrl;
 static BOOL gMiscResolved;
 
 static BOOL resolveESP(void) {
     if (gGetMain && gW2S && gGetPos) return YES;
-    gCamCls  = findClass("UnityEngine", "Camera");
-    gTrCls   = findClass("UnityEngine", "Transform");
-    gV3Cls   = findClass("UnityEngine", "Vector3");
-    gQuatCls = findClass("UnityEngine", "Quaternion");
-    gPlCls   = findClass("", "Player_move_c");
+    gCamCls = findClass("UnityEngine", "Camera");
+    gTrCls  = findClass("UnityEngine", "Transform");
+    gV3Cls  = findClass("UnityEngine", "Vector3");
+    gPlCls  = findClass("", "Player_move_c");
     void *mf = dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
     gInvoke  = dlsym(RTLD_DEFAULT, "il2cpp_runtime_invoke");
     if (!gCamCls || !gTrCls || !mf || !gInvoke) return NO;
@@ -180,11 +179,16 @@ static void resolveMisc(void) {
     gBoundsCls = findClass("UnityEngine", "Bounds");
     gPvCls     = findClassAny("PhotonView");
     gTcCls     = findClass("", "TeamController");
+    gDmgCls    = findClass("", "PlayerDamageable");
     if (gPvCls) gMIsMine = methodOn(gPvCls, "get_isMine", 0);
+    if (gDmgCls) {
+        gMIsEnemyTo = methodOn(gDmgCls, "IsEnemyTo", 1);
+        gMIsDead    = methodOn(gDmgCls, "IsDead", 0);
+    }
     void *compCls = findClass("UnityEngine", "Component");
     if (compCls) gGetTransform = methodOn(compCls, "get_transform", 0);
-    logLine([NSString stringWithFormat:@"misc pv=%p mine=%p tc=%p rot=%p inv=%p gt=%p",
-             gPvCls, gMIsMine, gTcCls, gRotate3, gInvPt, gGetTransform]);
+    logLine([NSString stringWithFormat:@"misc dmg=%p enemy=%p dead=%p rot=%p inv=%p gt=%p",
+             gDmgCls, gMIsEnemyTo, gMIsDead, gRotate3, gInvPt, gGetTransform]);
 }
 
 static V3 readV3(void *o) {
@@ -228,7 +232,6 @@ static void *findTeamController(void) {
     void *objCls  = findClass("UnityEngine", "Object");
     void *ty = NULL, *to = NULL, *tc = NULL;
     void *exc = NULL;
-    int how = 0;
     if (clsType && typeObj) {
         ty = ((void *(*)(void *))clsType)(gTcCls);
         if (ty) to = ((void *(*)(void *))typeObj)(ty);
@@ -240,21 +243,11 @@ static void *findTeamController(void) {
             void *a[2] = { to, &inc };
             exc = NULL;
             void *r = ((void *(*)(void *, void *, void **, void **))gInvoke)(m2, NULL, a, &exc);
-            if (r && !exc && *(void **)r == gTcCls) { tc = r; how = 2; }
-        }
-        if (!tc) {
-            void *m1 = methodOn(objCls, "FindObjectOfType", 1);
-            if (m1) {
-                void *a[1] = { to };
-                exc = NULL;
-                void *r = ((void *(*)(void *, void *, void **, void **))gInvoke)(m1, NULL, a, &exc);
-                if (r && !exc && *(void **)r == gTcCls) { tc = r; how = 1; }
-            }
+            if (r && !exc && *(void **)r == gTcCls) tc = r;
         }
     }
     if (!tc) return NULL;
     gTeamCtrl = tc;
-    logLine([NSString stringWithFormat:@"teamctrl=%p how=%d", tc, how]);
     return tc;
 }
 
@@ -274,8 +267,9 @@ static int inList(void *list, void *p) {
     return 0;
 }
 
-static int gTeamOf[64], gMyTeam, gMeIdx = -1, gListSz = -1, gRefTick = -9999;
-static void *gMeTr;
+/* 0 = unknown, 1 = teammate, 2 = enemy */
+static int gTeamOf[64], gDeadOf[64], gMyTeam, gMeIdx = -1, gListSz = -1, gRefTick = -9999;
+static void *gMeTr, *gMeDmg;
 
 static void refreshState(void **items, int32_t sz) {
     if (gListSz == sz && (gTick - gRefTick) < 15) return;
@@ -283,31 +277,72 @@ static void refreshState(void **items, int32_t sz) {
     gRefTick = gTick;
     gMeIdx = -1;
     gMeTr = NULL;
-    void *tc = findTeamController();
+    gMeDmg = NULL;
+
+    for (int i = 0; i < sz && i < 64; i++) {
+        void *p = items[i];
+        if (!p || (gPlCls && *(void **)p != gPlCls)) continue;
+        if (isMineOf(p)) {
+            gMeIdx = i;
+            gMeTr  = *(void **)((char *)p + 0x488);
+            gMeDmg = *(void **)((char *)p + 0x778);
+            break;
+        }
+    }
+
+    void *tc = (gMIsEnemyTo && gMeDmg) ? NULL : findTeamController();
     void *l1 = tc ? *(void **)((char *)tc + 0x20) : NULL;
     void *l2 = tc ? *(void **)((char *)tc + 0x28) : NULL;
     void *t1 = tc ? *(void **)((char *)tc + 0x30) : NULL;
     void *t2 = tc ? *(void **)((char *)tc + 0x38) : NULL;
     int l1n = listSize(l1), l2n = listSize(l2), t1n = listSize(t1), t2n = listSize(t2);
+    int myTeamRaw = 0;
+
     for (int i = 0; i < sz && i < 64; i++) {
         gTeamOf[i] = 0;
+        gDeadOf[i] = 0;
         void *p = items[i];
         if (!p || (gPlCls && *(void **)p != gPlCls)) continue;
-        if (l1n > 0 && inList(l1, p)) gTeamOf[i] = 1;
-        else if (l2n > 0 && inList(l2, p)) gTeamOf[i] = 2;
-        else if (t1n > 0 || t2n > 0) {
-            void *nst = *(void **)((char *)p + 0x790);
-            if (nst) {
-                if (inList(t1, nst)) gTeamOf[i] = 1;
-                else if (inList(t2, nst)) gTeamOf[i] = 2;
+
+        if (gMIsDead) {
+            void *d = *(void **)((char *)p + 0x778);
+            if (d) {
+                void *exc = NULL;
+                void *r = ((void *(*)(void *, void *, void **, void **))gInvoke)(gMIsDead, d, NULL, &exc);
+                if (r && !exc && readBool(r)) gDeadOf[i] = 1;
             }
         }
-        if (gMeIdx < 0 && isMineOf(p)) {
-            gMeIdx = i;
-            gMeTr = *(void **)((char *)p + 0x488);
+
+        if (gMIsEnemyTo && gMeDmg) {
+            void *exc = NULL;
+            void *a[1] = { p };
+            void *r = ((void *(*)(void *, void *, void **, void **))gInvoke)(gMIsEnemyTo, gMeDmg, a, &exc);
+            if (r && !exc) gTeamOf[i] = readBool(r) ? 2 : 1;
+            else gTeamOf[i] = 0;
+        } else {
+            int raw = 0;
+            if (l1n > 0 && inList(l1, p)) raw = 1;
+            else if (l2n > 0 && inList(l2, p)) raw = 2;
+            else if (t1n > 0 || t2n > 0) {
+                void *nst = *(void **)((char *)p + 0x790);
+                if (nst) {
+                    if (inList(t1, nst)) raw = 1;
+                    else if (inList(t2, nst)) raw = 2;
+                }
+            }
+            if (i == gMeIdx) myTeamRaw = raw;
+            gTeamOf[i] = raw;
         }
     }
-    gMyTeam = (gMeIdx >= 0) ? gTeamOf[gMeIdx] : 0;
+    if (!(gMIsEnemyTo && gMeDmg)) {
+        for (int i = 0; i < sz && i < 64; i++) {
+            if (gTeamOf[i] == 0) continue;
+            gTeamOf[i] = (myTeamRaw > 0 && gTeamOf[i] == myTeamRaw) ? 1 : 2;
+        }
+        gMyTeam = myTeamRaw;
+    } else {
+        gMyTeam = 0;
+    }
 }
 
 static void drawESP(void) {
@@ -349,14 +384,16 @@ static void drawESP(void) {
     float fov = vb.size.height * 0.35f;
     float fov2 = fov * fov;
 
-    int n = 0;
+    int n = 0, nEnemy = 0, nDead = 0;
     float bestD = 1e12f;
     V3 bestPos = { 0, 0, 0 };
     BOOL haveTarget = NO;
 
     for (int i = 0; i < sz && (n < 32 || gAim); i++) {
         if (i == gMeIdx) continue;
-        if (gMyTeam > 0 && gTeamOf[i] == gMyTeam) continue;
+        if (gTeamOf[i] == 1) continue;      /* teammate */
+        if (gDeadOf[i]) { nDead++; continue; }
+        if (gTeamOf[i] == 2) nEnemy++;
         void *p = items[i];
         if (!p || (gPlCls && *(void **)p != gPlCls)) continue;
         void *tr = *(void **)((char *)p + 0x488);
@@ -474,8 +511,8 @@ static void drawESP(void) {
     }
 
     if ((gTick % 30) == 0)
-        logLine([NSString stringWithFormat:@"esp n=%d sz=%d me=%d myteam=%d tgt=%d",
-                 gBoxCount, sz, gMeIdx, gMyTeam, haveTarget]);
+        logLine([NSString stringWithFormat:@"esp n=%d sz=%d me=%d en=%d dead=%d tgt=%d",
+                 gBoxCount, sz, gMeIdx, nEnemy, nDead, haveTarget]);
     dispatch_async(dispatch_get_main_queue(), ^{ [gEspView setNeedsDisplay]; });
 }
 
