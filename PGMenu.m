@@ -17,6 +17,7 @@ static NSString *gLastHex;
 static char gPath = '-';
 static BOOL gEsp = NO;
 static BOOL gMenuOpen = NO;
+static CGPoint gMenuOrigin;
 
 typedef void *(*str_new_t)(const char *);
 static str_new_t pStrNew;
@@ -33,8 +34,16 @@ static void logResp(NSData *d, NSURLResponse *r);
     BOOL open = gMenuOpen;
     dispatch_async(dispatch_get_main_queue(), ^{
         gPanel.hidden = !open;
-        gMenuWin.frame = open ? CGRectMake(10, 230, 214, 146) : CGRectMake(10, 230, 44, 44);
+        gMenuWin.frame = CGRectMake(gMenuOrigin.x, gMenuOrigin.y, open ? 214 : 44, open ? 146 : 44);
     });
+}
+- (void)pan:(UIPanGestureRecognizer *)g {
+    CGPoint t = [g translationInView:nil];
+    gMenuOrigin.x += t.x;
+    gMenuOrigin.y += t.y;
+    gMenuWin.frame = CGRectMake(gMenuOrigin.x, gMenuOrigin.y,
+                                gMenuOpen ? 214 : 44, gMenuOpen ? 146 : 44);
+    [g setTranslation:CGPointZero inView:nil];
 }
 - (void)espChanged:(UISwitch *)sw {
     gEsp = sw.isOn;
@@ -156,7 +165,7 @@ static void refresh(void) {
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v30 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v31 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
         NSString *b = [NSString stringWithFormat:@"hit %d len %d resp %d", h, l, rs];
         gStatus.text = [NSString stringWithFormat:@"%@\n%@", a, b];
@@ -328,11 +337,12 @@ static void build(void) {
     gStatus.userInteractionEnabled = NO;
     [gWin.rootViewController.view addSubview:gStatus];
 
+    gMenuOrigin = CGPointMake(10, 230);
     gMenuTarget = [PGM new];
     gMenuWin = [[UIWindow alloc] initWithWindowScene:sc];
     gMenuWin.windowLevel = UIWindowLevelAlert + 101;
     gMenuWin.backgroundColor = UIColor.clearColor;
-    gMenuWin.frame = CGRectMake(10, 230, 44, 44);
+    gMenuWin.frame = CGRectMake(gMenuOrigin.x, gMenuOrigin.y, 44, 44);
     gMenuWin.rootViewController = [UIViewController new];
     gMenuWin.hidden = NO;
 
@@ -343,6 +353,9 @@ static void build(void) {
     [m setTitleColor:UIColor.greenColor forState:UIControlStateNormal];
     [m addTarget:gMenuTarget action:@selector(toggle:) forControlEvents:UIControlEventTouchUpInside];
     [gMenuWin.rootViewController.view addSubview:m];
+
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:gMenuTarget action:@selector(pan:)];
+    [m addGestureRecognizer:pan];
 
     gPanel = [[UIView alloc] initWithFrame:CGRectMake(44, 0, 170, 146)];
     gPanel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
