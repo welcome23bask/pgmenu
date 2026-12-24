@@ -438,6 +438,14 @@ static void drawESP(void) {
             if (gChest) {
                 aimPos = c;
                 haveAim = YES;
+                V3 cc = c;
+                void *ac[1] = { &cc };
+                exc = NULL;
+                void *scp = ((void *(*)(void *, void *, void **, void **))gInvoke)(gW2S, cam, ac, &exc);
+                if (scp && !exc) {
+                    V3 cs = readV3(scp);
+                    if (cs.z > 0.001f) { sxAim = cs.x / sc; syAim = vb.size.height - cs.y / sc; }
+                }
             } else {
                 void *hcol = *(void **)((char *)p + 0x1C0);
                 V3 hc, he;
@@ -535,18 +543,29 @@ static void drawESP(void) {
             float yaw   = atan2f(v.z, v.x) * 57.29578f;
             float dist  = sqrtf(v.x * v.x + v.z * v.z);
             float pitch = atan2f(v.y, dist) * 57.29578f;
-            float k = gSmooth / 100.0f;
-            float px = -pitch * k, py = 0.0f, pz = 0.0f;
+
+            float maxStep = 5.0f + (gSmooth / 100.0f) * 60.0f;
+            float dyaw = -(yaw - 90.0f);
+            float dpit = -pitch;
+            if (dyaw >  maxStep) dyaw =  maxStep;
+            if (dyaw < -maxStep) dyaw = -maxStep;
+            if (dpit >  maxStep) dpit =  maxStep;
+            if (dpit < -maxStep) dpit = -maxStep;
+
+            float px = dpit, py = 0.0f, pz = 0.0f;
             void *ap[3] = { &px, &py, &pz };
-            exc = NULL;
-            ((void *(*)(void *, void *, void **, void **))gInvoke)(gRotate3, camTr, ap, &exc);
-            float rx = 0.0f, ry = -(yaw - 90.0f) * k, rz = 0.0f;
+            void *e1 = NULL;
+            ((void *(*)(void *, void *, void **, void **))gInvoke)(gRotate3, camTr, ap, &e1);
+
+            float rx = 0.0f, ry = dyaw, rz = 0.0f;
             void *ar[3] = { &rx, &ry, &rz };
-            void *exc2 = NULL;
-            ((void *(*)(void *, void *, void **, void **))gInvoke)(gRotate3, gMeTr, ar, &exc2);
+            void *e2 = NULL;
+            ((void *(*)(void *, void *, void **, void **))gInvoke)(gRotate3, gMeTr, ar, &e2);
+
+            if (e2) gMeTr = NULL;
             if ((gTick % 30) == 0)
-                logLine([NSString stringWithFormat:@"aim pitch=%.1f yaw=%.1f d=%.0f k=%.2f",
-                         pitch, yaw, sqrtf(bestD), k]);
+                logLine([NSString stringWithFormat:@"aim pitch=%.1f yaw=%.1f d=%.0f step=%.1f e1=%p e2=%p",
+                         pitch, yaw, sqrtf(bestD), maxStep, e1, e2]);
         }
     }
 
