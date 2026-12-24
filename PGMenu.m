@@ -90,7 +90,7 @@ static void logLine(NSString *s) {
         case 6: gRadar = sw.isOn; break;
         case 7: gEspName = sw.isOn; break;
     }
-    logLine([NSString stringWithFormat:@"sw%d=%d", sw.tag, sw.isOn]);
+    logLine([NSString stringWithFormat:@"sw%ld=%d", (long)sw.tag, sw.isOn]);
 }
 - (void)fovChanged:(UISlider *)s {
     gFovPct = s.value;
@@ -575,7 +575,7 @@ static void addToggle(CGFloat x, CGFloat y, NSString *title, NSInteger tag, BOOL
     [gPanel addSubview:sw];
 }
 
-static void addSlider(CGFloat y, NSString *title, float minV, float maxV, float val, SEL act, UILabel **valLab) {
+static UILabel *addSlider(CGFloat y, NSString *title, float minV, float maxV, float val, SEL act) {
     UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(8, y + 4, 40, 22)];
     l.text = title;
     l.textColor = [UIColor whiteColor];
@@ -592,7 +592,7 @@ static void addSlider(CGFloat y, NSString *title, float minV, float maxV, float 
     v.textColor = [UIColor colorWithRed:0.0 green:0.85 blue:0.35 alpha:1.0];
     v.font = [UIFont systemFontOfSize:12];
     [gPanel addSubview:v];
-    *valLab = v;
+    return v;
 }
 
 static int gBuildTries;
@@ -650,8 +650,8 @@ static void build(void) {
     addToggle(152, 74, @"RADAR", 6, gRadar);
     addToggle(8, 108, @"NAME",  7, gEspName);
 
-    addSlider(150, @"FOV", 5, 80, gFovPct, @selector(fovChanged:), &gFovVal);
-    addSlider(192, @"SMO", 5, 100, gSmooth, @selector(smoChanged:), &gSmoVal);
+    gFovVal = addSlider(150, @"FOV", 5, 80, gFovPct, @selector(fovChanged:));
+    gSmoVal = addSlider(192, @"SMO", 5, 100, gSmooth, @selector(smoChanged:));
 }
 
 __attribute__((constructor)) static void start(void) {
