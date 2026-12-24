@@ -1,35 +1,24 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
-#import <mach-o/dyld.h>
-#import <mach/mach.h>
 #import <dlfcn.h>
 
-static UIWindow *gWin;
-static UIWindow *gMenuWin;
-static UIView *gPanel;
-static UIView *gEspView;
-static UILabel *gEspLabel;
-static int gTries, gTokCalls, gStCalls, gInitCalls, gStrCalls;
-static int gPatched;
-static int gHits, gLastLen, gResps;
-static char gTokBuf[8192];
-static NSString *gLastHex;
-static char gPath = '-';
-static BOOL gEsp = NO;
-static BOOL gMenuOpen = NO;
-static CGPoint gMenuOrigin;
-
-static CGRect gBoxes[32];
-static int gBoxCount;
-static int gEspTick;
-
-typedef void *(*str_new_t)(const char *);
-static str_new_t pStrNew;
-
-static void logLine(NSString *s);
-static void logResp(NSData *d, NSURLResponse *r);
-
 typedef struct { float x, y, z; } V3;
+
+static UIWindow *gOverlay, *gMenuWin;
+static UIView *gPanel, *gEspView;
+static UILabel *gEspLabel;
+static BOOL gEsp = NO, gMenuOpen = NO;
+static CGPoint gMenuPos;
+static CGRect gBoxes[32];
+static int gBoxCount, gTick;
+
+static void logLine(NSString *s) {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *p = [docs stringByAppendingPathComponent:@"hook.log"];
+    NSString *old = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    if (old.length > 8000) old = [old substringFromIndex:old.length - 8000];
+    [[old stringByAppendingFormat:@"%@\n", s] writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
 
 @interface ESPView : UIView
 @end
@@ -39,8 +28,7 @@ typedef struct { float x, y, z; } V3;
     if (!ctx) return;
     CGContextSetLineWidth(ctx, 2.0);
     CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithRed:1.0 green:0.2 blue:0.2 alpha:1.0].CGColor);
-    for (int i = 0; i < gBoxCount; i++)
-        CGContextStrokeRect(ctx, gBoxes[i]);
+    for (int i = 0; i < gBoxCount; i++) CGContextStrokeRect(ctx, gBoxes[i]);
 }
 @end
 
@@ -52,15 +40,14 @@ typedef struct { float x, y, z; } V3;
     BOOL open = gMenuOpen;
     dispatch_async(dispatch_get_main_queue(), ^{
         gPanel.hidden = !open;
-        gMenuWin.frame = CGRectMake(gMenuOrigin.x, gMenuOrigin.y, open ? 214 : 44, open ? 146 : 44);
+        gMenuWin.frame = CGRectMake(gMenuPos.x, gMenuPos.y, open ? 214 : 44, open ? 146 : 44);
     });
 }
 - (void)pan:(UIPanGestureRecognizer *)g {
     CGPoint t = [g translationInView:nil];
-    gMenuOrigin.x += t.x;
-    gMenuOrigin.y += t.y;
-    gMenuWin.frame = CGRectMake(gMenuOrigin.x, gMenuOrigin.y,
-                                gMenuOpen ? 214 : 44, gMenuOpen ? 146 : 44);
+    gMenuPos.x += t.x;
+    gMenuPos.y += t.y;
+    gMenuWin.frame = CGRectMake(gMenuPos.x, gMenuPos.y, gMenuOpen ? 214 : 44, gMenuOpen ? 146 : 44);
     [g setTranslation:CGPointZero inView:nil];
 }
 - (void)espChanged:(UISwitch *)sw {
@@ -74,125 +61,7 @@ typedef struct { float x, y, z; } V3;
 @end
 static PGM *gMenuTarget;
 
-@interface PGDlg : NSProxy
-{
-    id _t;
-    NSMutableDictionary *_bufs;
-}
-+ (instancetype)wrap:(id)t;
-@end
-@implementation PGDlg
-+ (instancetype)wrap:(id)t {
-    PGDlg *w = [PGDlg alloc];
-    w->_t = t;
-    w->_bufs = [NSMutableDictionary dictionary];
-    return w;
-}
-- (BOOL)respondsToSelector:(SEL)s { return [_t respondsToSelector:s]; }
-- (id)methodSignatureForSelector:(SEL)s { return [_t methodSignatureForSelector:s]; }
-- (void)forwardInvocation:(NSInvocation *)inv { [inv invokeWithTarget:_t]; }
-
-- (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t didReceiveData:(NSData *)d {
-    if ([t.originalRequest.URL.path containsString:@"auth_v2"]) {
-        NSValue *k = [NSValue valueWithPointer:(__bridge void *)t];
-        NSMutableData *b = _bufs[k];
-        if (!b) { b = [NSMutableData data]; _bufs[k] = b; }
-        [b appendData:d];
-    }
-    if ([_t respondsToSelector:_cmd]) [_t URLSession:s dataTask:t didReceiveData:d];
-}
-
-- (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)e {
-    if ([t.originalRequest.URL.path containsString:@"auth_v2"]) {
-        NSValue *k = [NSValue valueWithPointer:(__bridge void *)t];
-        NSData *b = _bufs[k];
-        logResp(b, t.response);
-    }
-    if ([_t respondsToSelector:_cmd]) [_t URLSession:s task:t didCompleteWithError:e];
-}
-@end
-
-static void loadTok(void) {
-    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    NSString *p = [docs stringByAppendingPathComponent:@"token.txt"];
-    NSString *t = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
-    if (!t.length)
-        t = [NSString stringWithContentsOfFile:[[NSBundle mainBundle] pathForResource:@"token" ofType:@"txt"]
-                                     encoding:NSUTF8StringEncoding error:nil];
-    t = [t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    gTokBuf[0] = 0;
-    if (t.length < sizeof(gTokBuf))
-        strcpy(gTokBuf, t.UTF8String);
-}
-
-static void logLine(NSString *s) {
-    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    NSString *p = [docs stringByAppendingPathComponent:@"hook.log"];
-    NSString *old = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil] ?: @"";
-    if (old.length > 8000)
-        old = [old substringFromIndex:old.length - 8000];
-    [[old stringByAppendingFormat:@"%@\n", s] writeToFile:p atomically:YES
-                                                encoding:NSUTF8StringEncoding error:nil];
-}
-
-static void logResp(NSData *d, NSURLResponse *r) {
-    NSInteger code = [(NSHTTPURLResponse *)r statusCode];
-    NSMutableString *hx = [NSMutableString string];
-    const uint8_t *p = d.bytes;
-    NSUInteger n = MIN((NSUInteger)300, d.length);
-    for (NSUInteger i = 0; i < n; i++) [hx appendFormat:@"%02x", p[i]];
-    gResps++;
-    logLine([NSString stringWithFormat:@"resp %ld len=%lu head=%@",
-             (long)code, (unsigned long)d.length, hx]);
-}
-
-static uintptr_t findUnity(void) {
-    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
-        const char *n = _dyld_get_image_name(i);
-        if (n && strstr(n, "UnityFramework"))
-            return _dyld_get_image_vmaddr_slide(i);
-    }
-    return 0;
-}
-
-static void patchSlot(uintptr_t base, uintptr_t rva, void *fn) {
-    uintptr_t *slot = (uintptr_t *)(base + rva);
-    vm_protect(mach_task_self(), (vm_address_t)slot, sizeof(void *), false,
-               VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
-    *slot = (uintptr_t)fn | 0x1000000000000ULL;
-}
-
-static void *tokStub(void *m) { gTokCalls++; return pStrNew(gTokBuf); }
-static long statusStub(void *m) { gStCalls++; return 1; }
-static void initStub(int v, void *m) { gInitCalls++; }
-static void *strStub(void *m) { gStrCalls++; return NULL; }
-
-static UIWindowScene *activeScene(void) {
-    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-        if (s.activationState == UISceneActivationStateForegroundActive &&
-            [s isKindOfClass:UIWindowScene.class])
-            return (UIWindowScene *)s;
-    }
-    return nil;
-}
-
-static void tryPatch(void) {
-    if (gPatched) return;
-    if (!pStrNew) pStrNew = (str_new_t)dlsym(RTLD_DEFAULT, "il2cpp_string_new");
-    uintptr_t base = findUnity();
-    if (!base || !pStrNew) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC),
-                       dispatch_get_main_queue(), ^{ tryPatch(); });
-        return;
-    }
-    patchSlot(base, 0xbbec688, (void *)tokStub);
-    patchSlot(base, 0xbbec690, (void *)statusStub);
-    patchSlot(base, 0xbbec6a8, (void *)initStub);
-    patchSlot(base, 0xbbec6a0, (void *)strStub);
-    gPatched = 1;
-}
-
-#pragma mark - App Attest
+#pragma mark - App Attest bypass
 
 static int gAttestTries;
 
@@ -211,8 +80,7 @@ static void hookAttest(void) {
     }
     Method m = class_getInstanceMethod(c, @selector(isSupported));
     if (!m) { logLine(@"no isSupported"); return; }
-    IMP no = imp_implementationWithBlock(^BOOL(id _self) { return NO; });
-    method_setImplementation(m, no);
+    method_setImplementation(m, imp_implementationWithBlock(^BOOL(id _self) { return NO; }));
     done = YES;
     logLine(@"isSupported -> NO");
 }
@@ -249,9 +117,32 @@ static void *getList(void) {
     return val;
 }
 
+static void *gCamCls, *gTrCls, *gV3Cls, *gPlCls;
+static void *gGetMain, *gW2S, *gGetPos, *gInvoke;
+
+static BOOL resolveESP(void) {
+    if (gGetMain && gW2S && gGetPos) return YES;
+    gCamCls = findClass("UnityEngine", "Camera");
+    gTrCls  = findClass("UnityEngine", "Transform");
+    gV3Cls  = findClass("UnityEngine", "Vector3");
+    gPlCls  = findClass("", "Player_move_c");
+    void *mf = dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
+    gInvoke  = dlsym(RTLD_DEFAULT, "il2cpp_runtime_invoke");
+    if (!gCamCls || !gTrCls || !mf || !gInvoke) return NO;
+    gGetMain = ((void *(*)(void *, const char *, int))mf)(gCamCls, "get_main", 0);
+    gW2S     = ((void *(*)(void *, const char *, int))mf)(gCamCls, "WorldToScreenPoint", 1);
+    gGetPos  = ((void *(*)(void *, const char *, int))mf)(gTrCls, "get_position", 0);
+    return (gGetMain && gW2S && gGetPos);
+}
+
+/* value-type returns are boxed: [klass][monitor][x][y][z] */
+static V3 readV3(void *o) {
+    if (o && gV3Cls && *(void **)o == gV3Cls) return *(V3 *)((char *)o + 0x10);
+    return o ? *(V3 *)o : (V3){0, 0, 0};
+}
+
 static void drawESP(void) {
-    gEspTick++;
-    BOOL v = (gEspTick % 10) == 0;
+    gTick++;
     if (!gEsp) {
         if (gBoxCount) {
             gBoxCount = 0;
@@ -259,57 +150,43 @@ static void drawESP(void) {
         }
         return;
     }
-    void *attach = dlsym(RTLD_DEFAULT, "il2cpp_thread_attach");
-    void *dom_get = dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
-    if (attach && dom_get) ((void *(*)(void *))attach)(((void *(*)(void))dom_get)());
+    void *att = dlsym(RTLD_DEFAULT, "il2cpp_thread_attach");
+    void *dg  = dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
+    if (att && dg) ((void *(*)(void *))att)(((void *(*)(void))dg)());
 
     void *list = getList();
-    if (v) logLine([NSString stringWithFormat:@"e1 list=%p", list]);
-    if (!list) return;
+    if (!list || !resolveESP()) return;
 
-    int32_t sz = *(int32_t *)((char *)list + 0x18);
-    void **items = *(void ***)((char *)list + 0x10);
-    if (v) logLine([NSString stringWithFormat:@"e2 sz=%d", sz]);
-    if (sz <= 0 || !items) return;
-
-    void *camCls = findClass("UnityEngine", "Camera");
-    void *trCls = findClass("UnityEngine", "Transform");
-    if (v) logLine([NSString stringWithFormat:@"e3 camCls=%p trCls=%p", camCls, trCls]);
-    if (!camCls || !trCls) return;
-
-    void *m_from = dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
-    void *invoke = dlsym(RTLD_DEFAULT, "il2cpp_runtime_invoke");
-    if (!m_from || !invoke) return;
-
-    void *getMain = ((void *(*)(void *, const char *, int))m_from)(camCls, "get_main", 0);
-    void *w2s = ((void *(*)(void *, const char *, int))m_from)(camCls, "WorldToScreenPoint", 1);
-    void *getPos = ((void *(*)(void *, const char *, int))m_from)(trCls, "get_position", 0);
-    if (v) logLine([NSString stringWithFormat:@"e4 main=%p w2s=%p pos=%p", getMain, w2s, getPos]);
-    if (!getMain || !w2s || !getPos) return;
+    int32_t sz = *(int32_t *)((char *)list + 0x18);   /* List._size  */
+    void *arr  = *(void **)((char *)list + 0x10);     /* List._items (Il2CppArray) */
+    if (sz <= 0 || !arr) return;
+    int32_t cap = *(int32_t *)((char *)arr + 0x18);   /* array max_length */
+    if (cap > 0 && sz > cap) sz = cap;
+    if (sz > 64) sz = 64;
+    void **items = (void **)((char *)arr + 0x20);     /* elements start after 0x20 header */
 
     void *exc = NULL;
-    void *cam = ((void *(*)(void *, void *, void **, void **))invoke)(getMain, NULL, NULL, &exc);
-    if (v) logLine([NSString stringWithFormat:@"e5 cam=%p exc=%p", cam, exc]);
+    void *cam = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetMain, NULL, NULL, &exc);
     if (!cam || exc) return;
+    if (gCamCls && *(void **)cam != gCamCls) return;
 
     CGFloat H = UIScreen.mainScreen.bounds.size.height;
     int n = 0;
     for (int i = 0; i < sz && n < 32; i++) {
         void *p = items[i];
-        if (!p) continue;
-        void *tr = *(void **)((char *)p + 0x488);
-        if (!tr) continue;
-        if (v) logLine([NSString stringWithFormat:@"e6 i=%d p=%p tr=%p", i, p, tr]);
+        if (!p || (gPlCls && *(void **)p != gPlCls)) continue;
+        void *tr = *(void **)((char *)p + 0x488);     /* myPlayerTransform */
+        if (!tr || (gTrCls && *(void **)tr != gTrCls)) continue;
         exc = NULL;
-        void *ret = ((void *(*)(void *, void *, void **, void **))invoke)(getPos, tr, NULL, &exc);
-        if (!ret || exc) continue;
-        V3 pos = *(V3 *)ret;
-        void *args[1] = { &pos };
+        void *r = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetPos, tr, NULL, &exc);
+        if (!r || exc) continue;
+        V3 pos = readV3(r);
+        void *a[1] = { &pos };
         exc = NULL;
-        void *sret = ((void *(*)(void *, void *, void **, void **))invoke)(w2s, cam, args, &exc);
-        if (!sret || exc) continue;
-        V3 sp = *(V3 *)sret;
-        if (sp.z <= 0) continue;
+        void *s = ((void *(*)(void *, void *, void **, void **))gInvoke)(gW2S, cam, a, &exc);
+        if (!s || exc) continue;
+        V3 sp = readV3(s);
+        if (sp.z <= 0.05f) continue;
         float h = 1400.0f / sp.z;
         if (h < 8) h = 8;
         if (h > 220) h = 220;
@@ -317,104 +194,50 @@ static void drawESP(void) {
         gBoxes[n++] = CGRectMake(sp.x - w / 2, H - sp.y - h / 2, w, h);
     }
     gBoxCount = n;
-    if (v) logLine([NSString stringWithFormat:@"e7 n=%d", n]);
+    if ((gTick % 10) == 0) logLine([NSString stringWithFormat:@"esp n=%d sz=%d", n, sz]);
     dispatch_async(dispatch_get_main_queue(), ^{ [gEspView setNeedsDisplay]; });
 }
 
-#pragma mark - network hook
+#pragma mark - UI
 
-static void note(NSURLRequest *req, NSData *body, char path) {
-    if (!req) return;
-    if (![req.URL.path containsString:@"auth_v2"]) return;
-    gPath = path;
-    NSData *b = body ?: req.HTTPBody;
-    gHits++;
-    gLastLen = (int)b.length;
-    NSMutableString *hex = [NSMutableString string];
-    const uint8_t *p = b.bytes;
-    for (NSUInteger i = 0; i < b.length; i++) [hex appendFormat:@"%02x", p[i]];
-    if (hex.length) gLastHex = [hex copy];
-    logLine([NSString stringWithFormat:@"hit %d path=%c len=%lu",
-             gHits, path, (unsigned long)b.length]);
+static UIWindowScene *activeScene(void) {
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+        if (s.activationState == UISceneActivationStateForegroundActive &&
+            [s isKindOfClass:UIWindowScene.class])
+            return (UIWindowScene *)s;
+    }
+    return nil;
 }
 
-static IMP o_ch, o_del, o_plain, o_up, o_upd, o_sess;
-
-static id h_ch(id self, SEL _cmd, NSURLRequest *req, void (^ch)(NSData *, NSURLResponse *, NSError *)) {
-    note(req, nil, 'c');
-    return ((id (*)(id, SEL, NSURLRequest *, void (^)(NSData *, NSURLResponse *, NSError *)))o_ch)(self, _cmd, req, ch);
-}
-static id h_del(id self, SEL _cmd, NSURLRequest *req, id del) {
-    note(req, nil, 'd');
-    return ((id (*)(id, SEL, NSURLRequest *, id))o_del)(self, _cmd, req, del);
-}
-static id h_plain(id self, SEL _cmd, NSURLRequest *req) {
-    note(req, nil, 'p');
-    return ((id (*)(id, SEL, NSURLRequest *))o_plain)(self, _cmd, req);
-}
-static id h_up(id self, SEL _cmd, NSURLRequest *req, NSData *data) {
-    note(req, data, 'u');
-    return ((id (*)(id, SEL, NSURLRequest *, NSData *))o_up)(self, _cmd, req, data);
-}
-static id h_upd(id self, SEL _cmd, NSURLRequest *req, NSData *data, id del) {
-    note(req, data, 'U');
-    return ((id (*)(id, SEL, NSURLRequest *, NSData *, id))o_upd)(self, _cmd, req, data, del);
-}
-static id h_sess(id self, SEL _cmd, NSURLSessionConfiguration *cfg, id del, NSOperationQueue *q) {
-    id d = del ? [PGDlg wrap:del] : del;
-    return ((id (*)(id, SEL, NSURLSessionConfiguration *, id, NSOperationQueue *))o_sess)(self, _cmd, cfg, d, q);
-}
-
-static void swizzle(Class c, SEL sel, IMP repl, IMP *store) {
-    Method m = class_getInstanceMethod(c, sel);
-    if (!m) { logLine([NSString stringWithFormat:@"missing %@", NSStringFromSelector(sel)]); return; }
-    *store = method_getImplementation(m);
-    method_setImplementation(m, repl);
-}
-static void swizzleClass(Class c, SEL sel, IMP repl, IMP *store) {
-    Method m = class_getClassMethod(c, sel);
-    if (!m) { logLine([NSString stringWithFormat:@"missing cls %@", NSStringFromSelector(sel)]); return; }
-    *store = method_getImplementation(m);
-    method_setImplementation(m, repl);
-}
-
-static void installNetHooks(void) {
-    swizzle(NSURLSession.class, @selector(dataTaskWithRequest:completionHandler:), (IMP)h_ch, &o_ch);
-    swizzle(NSURLSession.class, @selector(dataTaskWithRequest:delegate:), (IMP)h_del, &o_del);
-    swizzle(NSURLSession.class, @selector(dataTaskWithRequest:), (IMP)h_plain, &o_plain);
-    swizzle(NSURLSession.class, @selector(uploadTaskWithRequest:fromData:), (IMP)h_up, &o_up);
-    swizzle(NSURLSession.class, @selector(uploadTaskWithRequest:fromData:delegate:), (IMP)h_upd, &o_upd);
-    swizzleClass(NSURLSession.class, @selector(sessionWithConfiguration:delegate:delegateQueue:), (IMP)h_sess, &o_sess);
-    logLine(@"net hooks installed");
-}
+static int gBuildTries;
 
 static void build(void) {
     UIWindowScene *sc = activeScene();
     if (!sc) {
-        if (gTries++ < 60)
+        if (gBuildTries++ < 60)
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{ build(); });
         return;
     }
-    gWin = [[UIWindow alloc] initWithWindowScene:sc];
-    gWin.windowLevel = UIWindowLevelAlert + 100;
-    gWin.backgroundColor = UIColor.clearColor;
-    gWin.userInteractionEnabled = NO;
-    gWin.rootViewController = [UIViewController new];
-    gWin.rootViewController.view.userInteractionEnabled = NO;
-    [gWin makeKeyAndVisible];
+    gOverlay = [[UIWindow alloc] initWithWindowScene:sc];
+    gOverlay.windowLevel = UIWindowLevelAlert + 100;
+    gOverlay.backgroundColor = UIColor.clearColor;
+    gOverlay.userInteractionEnabled = NO;
+    gOverlay.rootViewController = [UIViewController new];
+    gOverlay.rootViewController.view.userInteractionEnabled = NO;
+    [gOverlay makeKeyAndVisible];
 
-    gEspView = [[ESPView alloc] initWithFrame:gWin.bounds];
+    gEspView = [[ESPView alloc] initWithFrame:gOverlay.bounds];
     gEspView.backgroundColor = UIColor.clearColor;
     gEspView.userInteractionEnabled = NO;
-    [gWin.rootViewController.view addSubview:gEspView];
+    [gOverlay.rootViewController.view addSubview:gEspView];
 
-    gMenuOrigin = CGPointMake(10, 230);
+    gMenuPos = CGPointMake(10, 230);
     gMenuTarget = [PGM new];
     gMenuWin = [[UIWindow alloc] initWithWindowScene:sc];
     gMenuWin.windowLevel = UIWindowLevelAlert + 101;
     gMenuWin.backgroundColor = UIColor.clearColor;
-    gMenuWin.frame = CGRectMake(gMenuOrigin.x, gMenuOrigin.y, 44, 44);
+    gMenuWin.frame = CGRectMake(gMenuPos.x, gMenuPos.y, 44, 44);
     gMenuWin.rootViewController = [UIViewController new];
     gMenuWin.hidden = NO;
 
@@ -425,9 +248,7 @@ static void build(void) {
     [m setTitleColor:UIColor.greenColor forState:UIControlStateNormal];
     [m addTarget:gMenuTarget action:@selector(toggle:) forControlEvents:UIControlEventTouchUpInside];
     [gMenuWin.rootViewController.view addSubview:m];
-
-    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:gMenuTarget action:@selector(pan:)];
-    [m addGestureRecognizer:pan];
+    [m addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:gMenuTarget action:@selector(pan:)]];
 
     gPanel = [[UIView alloc] initWithFrame:CGRectMake(44, 0, 170, 146)];
     gPanel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
@@ -436,8 +257,7 @@ static void build(void) {
 
     gEspLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 10, 80, 24)];
     gEspLabel.text = @"ESP";
-    gEspLabel.textColor = gEsp ? [UIColor colorWithRed:0.0 green:0.85 blue:0.35 alpha:1.0]
-                               : [UIColor colorWithRed:0.9 green:0.2 blue:0.2 alpha:1.0];
+    gEspLabel.textColor = [UIColor colorWithRed:0.9 green:0.2 blue:0.2 alpha:1.0];
     gEspLabel.font = [UIFont systemFontOfSize:13];
     [gPanel addSubview:gEspLabel];
 
@@ -450,10 +270,7 @@ static void build(void) {
 }
 
 __attribute__((constructor)) static void start(void) {
-    loadTok();
     hookAttest();
-    installNetHooks();
-    tryPatch();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
     [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *t) { drawESP(); }];
