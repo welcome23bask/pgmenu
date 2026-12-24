@@ -170,7 +170,9 @@ static void drawESP(void) {
     if (!cam || exc) return;
     if (gCamCls && *(void **)cam != gCamCls) return;
 
-    CGFloat H = UIScreen.mainScreen.bounds.size.height;
+    CGRect vb = gEspView.bounds;
+    CGFloat sc = UIScreen.mainScreen.scale;
+    if (sc < 1) sc = 1;
     int n = 0;
     for (int i = 0; i < sz && n < 32; i++) {
         void *p = items[i];
@@ -187,11 +189,15 @@ static void drawESP(void) {
         if (!s || exc) continue;
         V3 sp = readV3(s);
         if (sp.z <= 0.05f) continue;
+        float px = sp.x / sc, py = sp.y / sc;         /* pixels -> points */
         float h = 1400.0f / sp.z;
         if (h < 8) h = 8;
         if (h > 220) h = 220;
         float w = h * 0.45f;
-        gBoxes[n++] = CGRectMake(sp.x - w / 2, H - sp.y - h / 2, w, h);
+        gBoxes[n++] = CGRectMake(px - w / 2, vb.size.height - py - h / 2, w, h);
+        if (n == 1 && (gTick % 10) == 0)
+            logLine([NSString stringWithFormat:@"first sp=%.0f %.0f %.1f -> %.0f %.0f view=%.0fx%.0f",
+                     sp.x, sp.y, sp.z, px, py, vb.size.width, vb.size.height]);
     }
     gBoxCount = n;
     if ((gTick % 10) == 0) logLine([NSString stringWithFormat:@"esp n=%d sz=%d", n, sz]);
@@ -230,6 +236,7 @@ static void build(void) {
     gEspView = [[ESPView alloc] initWithFrame:gOverlay.bounds];
     gEspView.backgroundColor = UIColor.clearColor;
     gEspView.userInteractionEnabled = NO;
+    gEspView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [gOverlay.rootViewController.view addSubview:gEspView];
 
     gMenuPos = CGPointMake(10, 230);
