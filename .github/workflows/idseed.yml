@@ -1,0 +1,50 @@
+name: idseed
+on: [workflow_dispatch]
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - name: probe
+        run: |
+          python3 - <<'EOF'
+          import hashlib, zlib
+
+          pairs = [
+           ("B776AD4A-7835-483E-A03D-8833A5534205","322405359"),
+           ("4921F74B-A773-4471-BB63-255495A5ACEF","583114848"),
+           ("9D66083C-576E-449C-A565-80604FD24211","1702190559"),
+           ("C083839A-4D41-4B8D-8FE9-1FA74051A473","1640968343"),
+           ("19653E95-818F-4478-B4BE-0766EF67CD33","754812011"),
+           ("EDFFCAA6-BBB9-40D2-B9A4-E4DE7C7E2EE5","2015509944"),
+           ("BB1BCEEA-14EB-43B9-B4BF-4FCB9FC91A28","935903136"),
+           ("3E5308A5-3F02-43A1-ADD8-993AFFD268FB","695806602"),
+          ]
+
+          def vs(d):
+              return {"raw":d,"lower":d.lower(),"upper":d.upper(),
+                      "nodash":d.replace("-",""),
+                      "nodash_lower":d.replace("-","").lower()}
+
+          algs = ["md5","sha1","sha256","sha512"]
+          found = 0
+          for alg in algs:
+              for vn in ["raw","lower","upper","nodash","nodash_lower"]:
+                  for mode in range(8):
+                      ok = True
+                      for dev, seed in pairs:
+                          s = vs(dev)[vn]
+                          h = hashlib.new(alg, s.encode()).hexdigest()
+                          if mode == 0: val = str(int(h,16) % 10**10)
+                          elif mode == 1: val = str(int(h[:8],16) % 10**10)
+                          elif mode == 2: val = str(int(h[-8:],16) % 10**10)
+                          elif mode == 3: val = "".join(c for c in h if c.isdigit())[:10]
+                          elif mode == 4: val = str(int(h,16) % 10**9)
+                          elif mode == 5: val = str(zlib.crc32(s.encode()) % 10**10)
+                          elif mode == 6: val = str(zlib.crc32(s.encode()) % 10**9)
+                          else: val = str(int(h[:4],16))
+                          if val.lstrip("0") != seed.lstrip("0"):
+                              ok = False; break
+                      if ok:
+                          print("MATCH", alg, vn, mode); found += 1
+          print("done, matches:", found)
+          EOF
