@@ -6,8 +6,8 @@ typedef struct { float x, y, z; } V3;
 
 static UIWindow *gOverlay, *gMenuWin;
 static UIView *gPanel, *gEspView;
-static UILabel *gEspLabel;
-static BOOL gEsp = NO, gMenuOpen = NO;
+static UILabel *gEspLabel, *gAimLabel;
+static BOOL gEsp = NO, gAim = NO, gMenuOpen = NO;
 static CGPoint gMenuPos;
 static CGRect gBoxes[32];
 static int gBoxCount, gTick;
@@ -57,6 +57,14 @@ static void logLine(NSString *s) {
                                    : [UIColor colorWithRed:0.9 green:0.2 blue:0.2 alpha:1.0];
     });
     logLine([NSString stringWithFormat:@"esp=%d", gEsp]);
+}
+- (void)aimChanged:(UISwitch *)sw {
+    gAim = sw.isOn;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gAimLabel.textColor = gAim ? [UIColor colorWithRed:0.0 green:0.85 blue:0.35 alpha:1.0]
+                                   : [UIColor colorWithRed:0.9 green:0.2 blue:0.2 alpha:1.0];
+    });
+    logLine([NSString stringWithFormat:@"aim=%d", gAim]);
 }
 @end
 static PGM *gMenuTarget;
@@ -142,7 +150,7 @@ static void *getList(void) {
 }
 
 static void *gCamCls, *gTrCls, *gV3Cls, *gPlCls, *gBoolCls, *gBoundsCls;
-static void *gGetMain, *gW2S, *gGetPos, *gInvoke;
+static void *gGetMain, *gW2S, *gGetPos, *gInvoke, *gGetTransform, *gLookAt;
 static void *gPvCls, *gMIsMine, *gGetBounds, *gTcCls;
 static void *gTeamCtrl;
 static BOOL gMiscResolved;
@@ -159,6 +167,7 @@ static BOOL resolveESP(void) {
     gGetMain = ((void *(*)(void *, const char *, int))mf)(gCamCls, "get_main", 0);
     gW2S     = ((void *(*)(void *, const char *, int))mf)(gCamCls, "WorldToScreenPoint", 1);
     gGetPos  = ((void *(*)(void *, const char *, int))mf)(gTrCls, "get_position", 0);
+    gLookAt  = methodOn(gTrCls, "LookAt", 1);
     return (gGetMain && gW2S && gGetPos);
 }
 
@@ -170,7 +179,10 @@ static void resolveMisc(void) {
     gPvCls     = findClassAny("PhotonView");
     gTcCls     = findClass("", "TeamController");
     if (gPvCls) gMIsMine = methodOn(gPvCls, "get_isMine", 0);
-    logLine([NSString stringWithFormat:@"misc pv=%p mine=%p tc=%p", gPvCls, gMIsMine, gTcCls]);
+    void *compCls = findClass("UnityEngine", "Component");
+    if (compCls) gGetTransform = methodOn(compCls, "get_transform", 0);
+    logLine([NSString stringWithFormat:@"misc pv=%p mine=%p tc=%p look=%p gt=%p",
+             gPvCls, gMIsMine, gTcCls, gLookAt, gGetTransform]);
 }
 
 static V3 readV3(void *o) {
@@ -238,11 +250,7 @@ static void *findTeamController(void) {
             }
         }
     }
-    if (!tc) {
-        if ((gTick % 60) == 0)
-            logLine([NSString stringWithFormat:@"ftc fail ct=%p to=%p obj=%p exc=%p", clsType, typeObj, objCls, exc]);
-        return NULL;
-    }
+    if (!tc) return NULL;
     gTeamCtrl = tc;
     logLine([NSString stringWithFormat:@"teamctrl=%p how=%d", tc, how]);
     return tc;
@@ -272,10 +280,10 @@ static void refreshState(void **items, int32_t sz) {
     gRefTick = gTick;
     gMeIdx = -1;
     void *tc = findTeamController();
-    void *l1 = tc ? *(void **)((char *)tc + 0x20) : NULL;   /* firstTeamPlayers  */
-    void *l2 = tc ? *(void **)((char *)tc + 0x28) : NULL;   /* secondTeamPlayers */
-    void *t1 = tc ? *(void **)((char *)tc + 0x30) : NULL;   /* firstTeamTables   */
-    void *t2 = tc ? *(void **)((char *)tc + 0x38) : NULL;   /* secondTeamTables  */
+    void *l1 = tc ? *(void **)((char *)tc + 0x20) : NULL;
+    void *l2 = tc ? *(void **)((char *)tc + 0x28) : NULL;
+    void *t1 = tc ? *(void **)((char *)tc + 0x30) : NULL;
+    void *t2 = tc ? *(void **)((char *)tc + 0x38) : NULL;
     int l1n = listSize(l1), l2n = listSize(l2), t1n = listSize(t1), t2n = listSize(t2);
     for (int i = 0; i < sz && i < 64; i++) {
         gTeamOf[i] = 0;
@@ -293,14 +301,11 @@ static void refreshState(void **items, int32_t sz) {
         if (gMeIdx < 0 && isMineOf(p)) gMeIdx = i;
     }
     gMyTeam = (gMeIdx >= 0) ? gTeamOf[gMeIdx] : 0;
-    if ((gTick % 30) == 0)
-        logLine([NSString stringWithFormat:@"rs l1=%d l2=%d t1=%d t2=%d me=%d my=%d",
-                 l1n, l2n, t1n, t2n, gMeIdx, gMyTeam]);
 }
 
 static void drawESP(void) {
     gTick++;
-    if (!gEsp) {
+    if (!gEsp && !gAim) {
         if (gBoxCount) {
             gBoxCount = 0;
             dispatch_async(dispatch_get_main_queue(), ^{ [gEspView setNeedsDisplay]; });
@@ -315,13 +320,13 @@ static void drawESP(void) {
     if (!list || !resolveESP()) return;
     resolveMisc();
 
-    int32_t sz = *(int32_t *)((char *)list + 0x18);   /* List._size  */
-    void *arr  = *(void **)((char *)list + 0x10);     /* List._items (Il2CppArray) */
+    int32_t sz = *(int32_t *)((char *)list + 0x18);
+    void *arr  = *(void **)((char *)list + 0x10);
     if (sz <= 0 || !arr) return;
-    int32_t cap = *(int32_t *)((char *)arr + 0x18);   /* array max_length */
+    int32_t cap = *(int32_t *)((char *)arr + 0x18);
     if (cap > 0 && sz > cap) sz = cap;
     if (sz > 64) sz = 64;
-    void **items = (void **)((char *)arr + 0x20);     /* elements after 0x20 header */
+    void **items = (void **)((char *)arr + 0x20);
 
     refreshState(items, sz);
 
@@ -333,19 +338,29 @@ static void drawESP(void) {
     CGRect vb = gEspView.bounds;
     CGFloat sc = UIScreen.mainScreen.scale;
     if (sc < 1) sc = 1;
+    float cxs = vb.size.width * 0.5f, cys = vb.size.height * 0.5f;
+    float fov = vb.size.height * 0.35f;
+    float fov2 = fov * fov;
+
     int n = 0;
-    for (int i = 0; i < sz && n < 32; i++) {
+    float bestD = 1e12f;
+    V3 bestPos = { 0, 0, 0 };
+    BOOL haveTarget = NO;
+
+    for (int i = 0; i < sz && (n < 32 || gAim); i++) {
         if (i == gMeIdx) continue;
-        if (gMyTeam > 0 && gTeamOf[i] == gMyTeam) continue;   /* teammate */
+        if (gMyTeam > 0 && gTeamOf[i] == gMyTeam) continue;
         void *p = items[i];
         if (!p || (gPlCls && *(void **)p != gPlCls)) continue;
         void *tr = *(void **)((char *)p + 0x488);
         if (!tr || (gTrCls && *(void **)tr != gTrCls)) continue;
 
         float cx = 0, top = 0, bot = 0, wRatio = 0.55f;
+        float sxAim = 0, syAim = 0;
+        BOOL haveScreen = NO;
         int src = 0;
         V3 c, e;
-        void *col = *(void **)((char *)p + 0x1B8);       /* _bodyAimCollider */
+        void *col = *(void **)((char *)p + 0x1B8);
         if (boundsOf(col, &c, &e)) {
             V3 tw = { c.x, c.y + e.y, c.z };
             V3 bw = { c.x, c.y - e.y, c.z };
@@ -360,6 +375,8 @@ static void drawESP(void) {
                     V3 bs = readV3(sb);
                     if (ts.z > 0.001f && bs.z > 0.001f) {
                         top = ts.y / sc; bot = bs.y / sc; cx = ts.x / sc;
+                        sxAim = ts.x / sc; syAim = vb.size.height - ts.y / sc;
+                        haveScreen = YES;
                         float r = e.x / e.y;
                         if (r > 0.15f && r < 1.5f) wRatio = r;
                         src = 3;
@@ -367,19 +384,27 @@ static void drawESP(void) {
                 }
             }
         }
-        if (src == 3) {   /* extend to the top of the head */
+        V3 aimPos = { 0, 0, 0 };
+        BOOL haveAim = NO;
+        if (src == 3) {
             void *hcol = *(void **)((char *)p + 0x1C0);
             V3 hc, he;
             if (hcol && boundsOf(hcol, &hc, &he)) {
+                aimPos = hc;
+                haveAim = YES;
                 V3 hw = { hc.x, hc.y + he.y, hc.z };
                 void *ah[1] = { &hw };
                 exc = NULL;
                 void *sh = ((void *(*)(void *, void *, void **, void **))gInvoke)(gW2S, cam, ah, &exc);
                 if (sh && !exc) {
                     V3 hs = readV3(sh);
-                    if (hs.z > 0.001f && hs.y / sc > top) top = hs.y / sc;
+                    if (hs.z > 0.001f) {
+                        if (hs.y / sc > top) top = hs.y / sc;
+                        sxAim = hs.x / sc; syAim = vb.size.height - hs.y / sc;
+                    }
                 }
             }
+            if (!haveAim) { aimPos.x = c.x; aimPos.y = c.y + e.y; aimPos.z = c.z; haveAim = YES; }
         }
         if (src == 0) {
             exc = NULL;
@@ -393,16 +418,43 @@ static void drawESP(void) {
             V3 fs = readV3(sf);
             if (fs.z <= 0.001f) continue;
             cx = fs.x / sc; top = fs.y / sc; bot = top;
+            sxAim = cx; syAim = vb.size.height - top;
+            haveScreen = YES;
+            aimPos = base; haveAim = YES;
         }
-        if (top < bot) { float t = top; top = bot; bot = t; }
-        float h = top - bot;
-        if (h < 12) h = 12;
-        float w = h * wRatio;
-        gBoxes[n++] = CGRectMake(cx - w * 0.5f, vb.size.height - top, w, h);
+
+        if (gAim && haveAim && haveScreen) {
+            float dx = sxAim - cxs, dy = syAim - cys;
+            float d2 = dx * dx + dy * dy;
+            if (d2 < fov2 && d2 < bestD) { bestD = d2; bestPos = aimPos; haveTarget = YES; }
+        }
+
+        if (gEsp && n < 32) {
+            if (top < bot) { float t = top; top = bot; bot = t; }
+            float h = top - bot;
+            if (h < 12) h = 12;
+            float w = h * wRatio;
+            gBoxes[n++] = CGRectMake(cx - w * 0.5f, vb.size.height - top, w, h);
+        }
     }
-    gBoxCount = n;
+    gBoxCount = gEsp ? n : 0;
+
+    if (gAim && haveTarget && gLookAt && gGetTransform) {
+        exc = NULL;
+        void *camTr = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetTransform, cam, NULL, &exc);
+        if (camTr && !exc) {
+            void *args[1] = { &bestPos };
+            exc = NULL;
+            ((void *(*)(void *, void *, void **, void **))gInvoke)(gLookAt, camTr, args, &exc);
+            if ((gTick % 30) == 0)
+                logLine([NSString stringWithFormat:@"aim tgt=%.1f %.1f %.1f d=%.0f exc=%p",
+                         bestPos.x, bestPos.y, bestPos.z, sqrtf(bestD), exc]);
+        }
+    }
+
     if ((gTick % 30) == 0)
-        logLine([NSString stringWithFormat:@"esp n=%d sz=%d me=%d tc=%d myteam=%d", n, sz, gMeIdx, gTeamCtrl != NULL, gMyTeam]);
+        logLine([NSString stringWithFormat:@"esp n=%d sz=%d me=%d myteam=%d tgt=%d",
+                 gBoxCount, sz, gMeIdx, gMyTeam, haveTarget]);
     dispatch_async(dispatch_get_main_queue(), ^{ [gEspView setNeedsDisplay]; });
 }
 
@@ -476,6 +528,19 @@ static void build(void) {
     sw.tintColor = [UIColor colorWithRed:0.9 green:0.2 blue:0.2 alpha:1.0];
     [sw addTarget:gMenuTarget action:@selector(espChanged:) forControlEvents:UIControlEventValueChanged];
     [gPanel addSubview:sw];
+
+    gAimLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 50, 80, 24)];
+    gAimLabel.text = @"AIM";
+    gAimLabel.textColor = [UIColor colorWithRed:0.9 green:0.2 blue:0.2 alpha:1.0];
+    gAimLabel.font = [UIFont systemFontOfSize:13];
+    [gPanel addSubview:gAimLabel];
+
+    UISwitch *sw2 = [[UISwitch alloc] initWithFrame:CGRectMake(90, 46, 51, 31)];
+    sw2.on = gAim;
+    sw2.onTintColor = [UIColor colorWithRed:0.0 green:0.85 blue:0.35 alpha:1.0];
+    sw2.tintColor = [UIColor colorWithRed:0.9 green:0.2 blue:0.2 alpha:1.0];
+    [sw2 addTarget:gMenuTarget action:@selector(aimChanged:) forControlEvents:UIControlEventValueChanged];
+    [gPanel addSubview:sw2];
 }
 
 __attribute__((constructor)) static void start(void) {
