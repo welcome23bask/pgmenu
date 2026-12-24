@@ -124,29 +124,6 @@ static void *methodOn(void *cls, const char *name, int argc) {
     return NULL;
 }
 
-static NSString *fnameStr(const char *nm) {
-    if (!nm) return @"?";
-    NSString *s = [NSString stringWithUTF8String:nm];
-    return s ?: [NSString stringWithFormat:@"<%s>", nm];
-}
-
-static void logFields(void *cls, const char *tag) {
-    void *getf = dlsym(RTLD_DEFAULT, "il2cpp_class_get_fields");
-    void *fname = dlsym(RTLD_DEFAULT, "il2cpp_field_get_name");
-    void *foff = dlsym(RTLD_DEFAULT, "il2cpp_field_get_offset");
-    if (!getf || !fname || !cls) { logLine([NSString stringWithFormat:@"flds %s: none", tag]); return; }
-    void *it = NULL;
-    NSMutableString *s = [NSMutableString stringWithFormat:@"flds %s:", tag];
-    for (int i = 0; i < 40; i++) {
-        void *f = ((void *(*)(void *, void **))getf)(cls, &it);
-        if (!f) break;
-        const char *nm = ((const char *(*)(void *))fname)(f);
-        int off = foff ? ((int (*)(void *))foff)(f) : -1;
-        [s appendFormat:@" %@@0x%x", fnameStr(nm), off];
-    }
-    logLine(s);
-}
-
 static void *gListField;
 
 static void *getList(void) {
@@ -164,9 +141,10 @@ static void *getList(void) {
     return val;
 }
 
-static void *gCamCls, *gTrCls, *gV3Cls, *gPlCls, *gBoolCls, *gIntCls, *gBoundsCls;
+static void *gCamCls, *gTrCls, *gV3Cls, *gPlCls, *gBoolCls, *gBoundsCls;
 static void *gGetMain, *gW2S, *gGetPos, *gInvoke;
-static void *gPvCls, *gMIsMine, *gGetEnabled, *gGetGO, *gGetActive, *gGetBounds;
+static void *gPvCls, *gMIsMine, *gGetBounds, *gTcCls;
+static void *gTeamCtrl;
 static BOOL gMiscResolved;
 
 static BOOL resolveESP(void) {
@@ -188,16 +166,11 @@ static void resolveMisc(void) {
     if (gMiscResolved) return;
     gMiscResolved = YES;
     gBoolCls   = findClass("System", "Boolean");
-    gIntCls    = findClass("System", "Int32");
     gBoundsCls = findClass("UnityEngine", "Bounds");
     gPvCls     = findClassAny("PhotonView");
-    gGetEnabled = methodOn(findClass("UnityEngine", "Behaviour"), "get_enabled", 0);
-    gGetGO      = methodOn(findClass("UnityEngine", "Component"), "get_gameObject", 0);
-    gGetActive  = methodOn(findClass("UnityEngine", "GameObject"), "get_activeInHierarchy", 0);
+    gTcCls     = findClass("", "TeamController");
     if (gPvCls) gMIsMine = methodOn(gPvCls, "get_isMine", 0);
-    logLine([NSString stringWithFormat:@"misc pv=%p mine=%p en=%p go=%p act=%p bnd=%p",
-             gPvCls, gMIsMine, gGetEnabled, gGetGO, gGetActive, gBoundsCls]);
-    if (gPlCls) logFields(gPlCls, "PMC");
+    logLine([NSString stringWithFormat:@"misc pv=%p mine=%p tc=%p", gPvCls, gMIsMine, gTcCls]);
 }
 
 static V3 readV3(void *o) {
@@ -219,25 +192,6 @@ static BOOL isMineOf(void *p) {
     return (!exc && r) ? readBool(r) : NO;
 }
 
-/* 1 = on, 0 = off, -1 = unknown */
-static int enabledOf(void *comp) {
-    if (!comp || !gGetEnabled) return -1;
-    void *exc = NULL;
-    void *r = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetEnabled, comp, NULL, &exc);
-    if (!r || exc) return -1;
-    BOOL on = readBool(r);
-    if (gGetGO && gGetActive) {
-        exc = NULL;
-        void *go = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetGO, comp, NULL, &exc);
-        if (go && !exc) {
-            exc = NULL;
-            void *a = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetActive, go, NULL, &exc);
-            if (a && !exc) on = on && readBool(a);
-        }
-    }
-    return on ? 1 : 0;
-}
-
 static BOOL boundsOf(void *col, V3 *c, V3 *e) {
     if (!col) return NO;
     if (!gGetBounds) gGetBounds = methodOn(*(void **)col, "get_bounds", 0);
@@ -251,22 +205,59 @@ static BOOL boundsOf(void *col, V3 *c, V3 *e) {
     return (e->y > 0.001f && e->y < 100000.0f);
 }
 
-static int gAlly[64], gEnemy[64], gMeIdx = -1, gListSz = -1, gRefTick = -9999;
+static void *findTeamController(void) {
+    if (gTeamCtrl && *(void **)gTeamCtrl == gTcCls) return gTeamCtrl;
+    gTeamCtrl = NULL;
+    if (!gTcCls) return NULL;
+    void *clsType = dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
+    void *typeObj = dlsym(RTLD_DEFAULT, "il2cpp_type_get_object");
+    void *objCls  = findClass("UnityEngine", "Object");
+    if (!clsType || !typeObj || !objCls) return NULL;
+    void *mFind = methodOn(objCls, "FindObjectOfType", 1);
+    if (!mFind) return NULL;
+    void *ty = ((void *(*)(void *))clsType)(gTcCls);
+    if (!ty) return NULL;
+    void *to = ((void *(*)(void *))typeObj)(ty);
+    if (!to) return NULL;
+    void *args[1] = { to };
+    void *exc = NULL;
+    void *tc = ((void *(*)(void *, void *, void **, void **))gInvoke)(mFind, NULL, args, &exc);
+    if (!tc || exc) return NULL;
+    if (*(void **)tc != gTcCls) return NULL;
+    gTeamCtrl = tc;
+    logLine([NSString stringWithFormat:@"teamctrl=%p", tc]);
+    return tc;
+}
+
+static int inList(void *list, void *p) {
+    if (!list || !p) return 0;
+    int32_t sz = *(int32_t *)((char *)list + 0x18);
+    void *arr  = *(void **)((char *)list + 0x10);
+    if (sz <= 0 || !arr || sz > 128) return 0;
+    void **it = (void **)((char *)arr + 0x20);
+    for (int i = 0; i < sz; i++) if (it[i] == p) return 1;
+    return 0;
+}
+
+static int gTeamOf[64], gMyTeam, gMeIdx = -1, gListSz = -1, gRefTick = -9999;
 
 static void refreshState(void **items, int32_t sz) {
     if (gListSz == sz && (gTick - gRefTick) < 15) return;
     gListSz = sz;
     gRefTick = gTick;
     gMeIdx = -1;
+    void *tc = findTeamController();
+    void *l1 = tc ? *(void **)((char *)tc + 0x20) : NULL;   /* firstTeamPlayers  */
+    void *l2 = tc ? *(void **)((char *)tc + 0x28) : NULL;   /* secondTeamPlayers */
     for (int i = 0; i < sz && i < 64; i++) {
-        gAlly[i] = -1;
-        gEnemy[i] = -1;
+        gTeamOf[i] = 0;
         void *p = items[i];
         if (!p || (gPlCls && *(void **)p != gPlCls)) continue;
-        gEnemy[i] = enabledOf(*(void **)((char *)p + 0x1E8));   /* enemyOutlineEffect */
-        gAlly[i]  = enabledOf(*(void **)((char *)p + 0x1F0));   /* allyOutlineEffect  */
+        if (inList(l1, p)) gTeamOf[i] = 1;
+        else if (inList(l2, p)) gTeamOf[i] = 2;
         if (gMeIdx < 0 && isMineOf(p)) gMeIdx = i;
     }
+    gMyTeam = (gMeIdx >= 0) ? gTeamOf[gMeIdx] : 0;
 }
 
 static void drawESP(void) {
@@ -307,7 +298,7 @@ static void drawESP(void) {
     int n = 0;
     for (int i = 0; i < sz && n < 32; i++) {
         if (i == gMeIdx) continue;
-        if (gAlly[i] == 1 && gEnemy[i] != 1) continue;   /* teammate */
+        if (gMyTeam > 0 && gTeamOf[i] == gMyTeam) continue;   /* teammate */
         void *p = items[i];
         if (!p || (gPlCls && *(void **)p != gPlCls)) continue;
         void *tr = *(void **)((char *)p + 0x488);
@@ -367,21 +358,7 @@ static void drawESP(void) {
                     }
                 }
             }
-            if (src == 0) {
-                V3 up = { base.x, base.y + 1.8f, base.z };
-                void *au[1] = { &up };
-                exc = NULL;
-                void *su = ((void *(*)(void *, void *, void **, void **))gInvoke)(gW2S, cam, au, &exc);
-                if (su && !exc) {
-                    V3 us = readV3(su);
-                    if (us.z > 0.001f && fabsf(us.y / sc - top) > 2.0f) { top = us.y / sc; src = 2; }
-                }
-            }
         }
-        if (i == 0 && (gTick % 30) == 0)
-            logLine([NSString stringWithFormat:@"p0 col=%p src=%d top=%.0f bot=%.0f en=%d al=%d",
-                     col, src, top, bot, gEnemy[0], gAlly[0]]);
-
         if (top < bot) { float t = top; top = bot; bot = t; }
         float h = top - bot;
         if (h < 12) h = 12;
@@ -390,7 +367,7 @@ static void drawESP(void) {
     }
     gBoxCount = n;
     if ((gTick % 30) == 0)
-        logLine([NSString stringWithFormat:@"esp n=%d sz=%d me=%d", n, sz, gMeIdx]);
+        logLine([NSString stringWithFormat:@"esp n=%d sz=%d me=%d tc=%d myteam=%d", n, sz, gMeIdx, gTeamCtrl != NULL, gMyTeam]);
     dispatch_async(dispatch_get_main_queue(), ^{ [gEspView setNeedsDisplay]; });
 }
 
