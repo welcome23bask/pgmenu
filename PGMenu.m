@@ -144,7 +144,7 @@ static void refresh(void) {
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v26 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v27 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
         NSString *b = [NSString stringWithFormat:@"hit %d len %d resp %d", h, l, rs];
         NSString *c = [NSString stringWithFormat:@"hex %d", haveHex];
@@ -192,6 +192,43 @@ static void hookAttest(void) {
     method_setImplementation(m, no);
     done = YES;
     logLine(@"isSupported -> NO");
+}
+
+#pragma mark - il2cpp probe
+
+static void probePlayers(void) {
+    void *dom_get = dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
+    void *asm_get = dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
+    void *img_get = dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
+    void *cls_from = dlsym(RTLD_DEFAULT, "il2cpp_class_from_name");
+    void *fld_from = dlsym(RTLD_DEFAULT, "il2cpp_class_get_field_from_name");
+    void *fld_static = dlsym(RTLD_DEFAULT, "il2cpp_field_static_get_value");
+    if (!dom_get || !asm_get || !img_get || !cls_from || !fld_from || !fld_static) {
+        logLine(@"il2cpp syms missing");
+        return;
+    }
+    void *dom = ((void *(*)(void))dom_get)();
+    size_t n = 0;
+    void **asms = ((void **(*)(void *, size_t *))asm_get)(dom, &n);
+    void *cls = NULL;
+    for (size_t i = 0; i < n && !cls; i++) {
+        void *img = ((void *(*)(void *))img_get)(asms[i]);
+        cls = ((void *(*)(void *, const char *, const char *))cls_from)(img, "", "丐丑丟丐丘丏丄丏丙");
+    }
+    if (!cls) { logLine(@"player list class not found"); return; }
+    void *fld = ((void *(*)(void *, const char *))fld_from)(cls, "下不丏丞下三丗与业");
+    if (!fld) { logLine(@"player list field not found"); return; }
+    void *val = NULL;
+    ((void (*)(void *, void *))fld_static)(fld, &val);
+    if (!val) { logLine(@"player list null"); return; }
+    int32_t sz = *(int32_t *)((char *)val + 0x18);
+    void **items = *(void ***)((char *)val + 0x10);
+    logLine([NSString stringWithFormat:@"players=%d", sz]);
+    for (int i = 0; i < sz && i < 8; i++) {
+        void *p = items[i];
+        void *tr = *(void **)((char *)p + 0x488);
+        logLine([NSString stringWithFormat:@"p%d obj=%p tr=%p", i, p, tr]);
+    }
 }
 
 #pragma mark - network hook
@@ -302,4 +339,6 @@ __attribute__((constructor)) static void start(void) {
     tryPatch();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ probePlayers(); });
 }
