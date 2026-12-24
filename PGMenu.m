@@ -22,6 +22,7 @@ static CGPoint gMenuOrigin;
 
 static CGRect gBoxes[32];
 static int gBoxCount;
+static int gEspTick;
 
 typedef void *(*str_new_t)(const char *);
 static str_new_t pStrNew;
@@ -184,7 +185,7 @@ static void refresh(void) {
     char path = gPath;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatus) return;
-        NSString *a = [NSString stringWithFormat:@"v32 %c | p%d tok %d st %d init %d str %d",
+        NSString *a = [NSString stringWithFormat:@"v33 %c | p%d tok %d st %d init %d str %d",
                        path, p, t, st, in, sr];
         NSString *b = [NSString stringWithFormat:@"hit %d len %d resp %d", h, l, rs];
         gStatus.text = [NSString stringWithFormat:@"%@\n%@", a, b];
@@ -266,19 +267,33 @@ static void *getList(void) {
 }
 
 static void drawESP(void) {
+    gEspTick++;
+    BOOL verbose = (gEspTick % 10) == 0;
     if (!gEsp) {
-        if (gBoxCount) { gBoxCount = 0; dispatch_async(dispatch_get_main_queue(), ^{ [gEspView setNeedsDisplay]; }); }
+        if (gBoxCount) {
+            gBoxCount = 0;
+            dispatch_async(dispatch_get_main_queue(), ^{ [gEspView setNeedsDisplay]; });
+        }
         return;
     }
+    void *attach = dlsym(RTLD_DEFAULT, "il2cpp_thread_attach");
+    void *dom_get = dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
+    if (attach && dom_get) ((void *(*)(void *))attach)(((void *(*)(void))dom_get)());
+
     void *list = getList();
+    if (verbose) logLine([NSString stringWithFormat:@"e1 list=%p", list]);
     if (!list) return;
+
     int32_t sz = *(int32_t *)((char *)list + 0x18);
     void **items = *(void ***)((char *)list + 0x10);
+    if (verbose) logLine([NSString stringWithFormat:@"e2 sz=%d items=%p", sz, items]);
     if (sz <= 0 || !items) return;
 
     void *camCls = findClass("UnityEngine", "Camera");
     void *trCls = findClass("UnityEngine", "Transform");
+    if (verbose) logLine([NSString stringWithFormat:@"e3 camCls=%p trCls=%p", camCls, trCls]);
     if (!camCls || !trCls) return;
+
     void *m_from = dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
     void *invoke = dlsym(RTLD_DEFAULT, "il2cpp_runtime_invoke");
     if (!m_from || !invoke) return;
@@ -286,24 +301,28 @@ static void drawESP(void) {
     void *getMain = ((void *(*)(void *, const char *, int))m_from)(camCls, "get_main", 0);
     void *w2s = ((void *(*)(void *, const char *, int))m_from)(camCls, "WorldToScreenPoint", 1);
     void *getPos = ((void *(*)(void *, const char *, int))m_from)(trCls, "get_position", 0);
+    if (verbose) logLine([NSString stringWithFormat:@"e4 main=%p w2s=%p pos=%p", getMain, w2s, getPos]);
     if (!getMain || !w2s || !getPos) return;
 
     void *exc = NULL;
     void *cam = ((void *(*)(void *, void *, void **, void **))invoke)(getMain, NULL, NULL, &exc);
+    if (verbose) logLine([NSString stringWithFormat:@"e5 cam=%p exc=%p", cam, exc]);
     if (!cam || exc) return;
 
     CGFloat H = UIScreen.mainScreen.bounds.size.height;
-    CGFloat W = UIScreen.mainScreen.bounds.size.width;
     int n = 0;
     for (int i = 0; i < sz && n < 32; i++) {
         void *p = items[i];
         if (!p) continue;
         void *tr = *(void **)((char *)p + 0x488);
         if (!tr) continue;
+        if (verbose) logLine([NSString stringWithFormat:@"e6 p%d tr=%p", i, tr]);
+        exc = NULL;
         void *ret = ((void *(*)(void *, void *, void **, void **))invoke)(getPos, tr, NULL, &exc);
         if (!ret || exc) continue;
         V3 pos = *(V3 *)ret;
         void *args[1] = { &pos };
+        exc = NULL;
         void *sret = ((void *(*)(void *, void *, void **, void **))invoke)(w2s, cam, args, &exc);
         if (!sret || exc) continue;
         V3 sp = *(V3 *)sret;
@@ -312,11 +331,10 @@ static void drawESP(void) {
         if (h < 8) h = 8;
         if (h > 220) h = 220;
         float w = h * 0.45f;
-        float x = sp.x - w / 2;
-        float y = H - sp.y - h / 2;
-        gBoxes[n++] = CGRectMake(x, y, w, h);
+        gBoxes[n++] = CGRectMake(sp.x - w / 2, H - sp.y - h / 2, w, h);
     }
     gBoxCount = n;
+    if (verbose) logLine([NSString stringWithFormat:@"e7 n=%d", n]);
     dispatch_async(dispatch_get_main_queue(), ^{ [gEspView setNeedsDisplay]; });
 }
 
