@@ -108,7 +108,25 @@ static void *findClassAny(const char *name) {
     void *c = findClass("", name);
     if (!c) c = findClass("Photon", name);
     if (!c) c = findClass("Photon.Pun", name);
+    if (!c) c = findClass("Photon.Realtime", name);
     return c;
+}
+
+static void logFields(void *cls, const char *tag) {
+    void *getf = dlsym(RTLD_DEFAULT, "il2cpp_class_get_fields");
+    void *fname = dlsym(RTLD_DEFAULT, "il2cpp_field_get_name");
+    void *foff = dlsym(RTLD_DEFAULT, "il2cpp_field_get_offset");
+    if (!getf || !fname || !cls) { logLine([NSString stringWithFormat:@"flds %s: none", tag]); return; }
+    void *it = NULL;
+    NSMutableString *s = [NSMutableString stringWithFormat:@"flds %s:", tag];
+    for (int i = 0; i < 40; i++) {
+        void *f = ((void *(*)(void *, void **))getf)(cls, &it);
+        if (!f) break;
+        const char *nm = ((const char *(*)(void *))fname)(f);
+        int off = foff ? ((int (*)(void *))foff)(f) : -1;
+        [s appendFormat:@" %s@0x%x", nm ? nm : "?", off];
+    }
+    logLine(s);
 }
 
 static void *gListField;
@@ -130,9 +148,9 @@ static void *getList(void) {
 
 static void *gCamCls, *gTrCls, *gV3Cls, *gPlCls, *gBoolCls, *gIntCls;
 static void *gGetMain, *gW2S, *gGetPos, *gInvoke;
-static void *gPvCls, *gPpCls, *gNstCls, *gNstCmd;
-static void *gMIsMine, *gMOwner, *gMTeam;
-static void *gFieldGet;
+static void *gPvCls, *gNstCls, *gNstCmd;
+static void *gMIsMine, *gMOwner, *gMTeam, *gOwnerCls;
+static void *gFieldGet, *gClassParent;
 static BOOL gTeamResolved;
 
 static BOOL resolveESP(void) {
@@ -156,6 +174,7 @@ static void resolveTeams(void) {
     gBoolCls = findClass("System", "Boolean");
     gIntCls  = findClass("System", "Int32");
     gFieldGet = dlsym(RTLD_DEFAULT, "il2cpp_field_get_value");
+    gClassParent = dlsym(RTLD_DEFAULT, "il2cpp_class_get_parent");
     void *mf = dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
     void *ff = dlsym(RTLD_DEFAULT, "il2cpp_class_get_field_from_name");
     gPvCls = findClassAny("PhotonView");
@@ -163,14 +182,12 @@ static void resolveTeams(void) {
         gMIsMine = ((void *(*)(void *, const char *, int))mf)(gPvCls, "get_isMine", 0);
         gMOwner  = ((void *(*)(void *, const char *, int))mf)(gPvCls, "get_owner", 0);
     }
-    gPpCls = findClassAny("PhotonPlayer");
-    if (gPpCls && mf)
-        gMTeam = ((void *(*)(void *, const char *, int))mf)(gPpCls, "GetTeam", 0);
     gNstCls = findClassAny("NetworkStartTable");
     if (gNstCls && ff)
         gNstCmd = ((void *(*)(void *, const char *))ff)(gNstCls, "command");
-    logLine([NSString stringWithFormat:@"teams pv=%p mine=%p own=%p pp=%p team=%p nst=%p cmd=%p",
-             gPvCls, gMIsMine, gMOwner, gPpCls, gMTeam, gNstCls, gNstCmd]);
+    logLine([NSString stringWithFormat:@"teams pv=%p mine=%p own=%p nst=%p cmd=%p",
+             gPvCls, gMIsMine, gMOwner, gNstCls, gNstCmd]);
+    if (gNstCls) logFields(gNstCls, "NST");
 }
 
 /* value-type returns are boxed: [klass][monitor][data] */
@@ -199,21 +216,37 @@ static BOOL isMineOf(void *p) {
 }
 
 static int32_t teamOf(void *p) {
-    if (gMTeam && gMOwner) {
+    if (gMOwner) {
         void *pv = *(void **)((char *)p + 0x4D0);
         if (pv && (!gPvCls || *(void **)pv == gPvCls)) {
             void *exc = NULL;
             void *pl = ((void *(*)(void *, void *, void **, void **))gInvoke)(gMOwner, pv, NULL, &exc);
             if (pl && !exc) {
-                exc = NULL;
-                void *r = ((void *(*)(void *, void *, void **, void **))gInvoke)(gMTeam, pl, NULL, &exc);
-                if (r && !exc) return readInt(r);
+                if (!gOwnerCls) {
+                    gOwnerCls = *(void **)pl;
+                    const char *cn = ((const char *(*)(void *))dlsym(RTLD_DEFAULT, "il2cpp_class_get_name"))(gOwnerCls);
+                    logLine([NSString stringWithFormat:@"owner class=%s", cn ? cn : "?"]);
+                    logFields(gOwnerCls, "OWNER");
+                    void *mf = dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
+                    void *c = gOwnerCls;
+                    for (int i = 0; i < 8 && c && !gMTeam && mf; i++) {
+                        gMTeam = ((void *(*)(void *, const char *, int))mf)(c, "GetTeam", 0);
+                        if (!gMTeam) gMTeam = ((void *(*)(void *, const char *, int))mf)(c, "get_team", 0);
+                        c = gClassParent ? ((void *(*)(void *))gClassParent)(c) : NULL;
+                    }
+                    logLine([NSString stringWithFormat:@"team method=%p", gMTeam]);
+                }
+                if (gMTeam) {
+                    exc = NULL;
+                    void *r = ((void *(*)(void *, void *, void **, void **))gInvoke)(gMTeam, pl, NULL, &exc);
+                    if (r && !exc) return readInt(r);
+                }
             }
         }
     }
     if (gNstCmd && gFieldGet) {
         void *nst = *(void **)((char *)p + 0x790);
-        if (nst && (!gNstCls || *(void **)nst == gNstCls)) {
+        if (nst) {
             int32_t v = 0;
             ((void (*)(void *, void *, void *))gFieldGet)(nst, gNstCmd, &v);
             return v;
@@ -281,13 +314,13 @@ static void drawESP(void) {
         if (myTeam > 0 && gTeamVal[i] == myTeam) continue;   /* skip teammates */
         void *p = items[i];
         if (!p || (gPlCls && *(void **)p != gPlCls)) continue;
-        void *tr = *(void **)((char *)p + 0x488);            /* myPlayerTransform (feet) */
+        void *tr = *(void **)((char *)p + 0x488);            /* myPlayerTransform */
         if (!tr || (gTrCls && *(void **)tr != gTrCls)) continue;
         exc = NULL;
         void *rf = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetPos, tr, NULL, &exc);
         if (!rf || exc) continue;
-        V3 feet = readV3(rf);
-        void *a[1] = { &feet };
+        V3 base = readV3(rf);
+        void *a[1] = { &base };
         exc = NULL;
         void *sf = ((void *(*)(void *, void *, void **, void **))gInvoke)(gW2S, cam, a, &exc);
         if (!sf || exc) continue;
@@ -295,6 +328,8 @@ static void drawESP(void) {
         if (fs.z <= 0.05f) continue;
         float fx = fs.x / sc, fy = fs.y / sc;
         float top = fy, bot = fy, cx = fx;
+        int src = 0;
+
         void *hd = *(void **)((char *)p + 0x540);            /* PlayerHeadTransform */
         if (hd && (!gTrCls || *(void **)hd == gTrCls)) {
             exc = NULL;
@@ -306,13 +341,33 @@ static void drawESP(void) {
                 void *sh = ((void *(*)(void *, void *, void **, void **))gInvoke)(gW2S, cam, ah, &exc);
                 if (sh && !exc) {
                     V3 hs = readV3(sh);
-                    if (hs.z > 0.05f) { top = hs.y / sc; cx = (fx + hs.x / sc) * 0.5f; }
+                    if (hs.z > 0.05f && fabsf(hs.y / sc - fy) > 4.0f) {
+                        top = hs.y / sc;
+                        cx = (fx + hs.x / sc) * 0.5f;
+                        src = 1;
+                    }
                 }
             }
         }
+        if (src == 0) {   /* fallback: assume transform is at the feet, project +1.8m */
+            V3 up = { base.x, base.y + 1.8f, base.z };
+            void *au[1] = { &up };
+            exc = NULL;
+            void *su = ((void *(*)(void *, void *, void **, void **))gInvoke)(gW2S, cam, au, &exc);
+            if (su && !exc) {
+                V3 us = readV3(su);
+                if (us.z > 0.05f && fabsf(us.y / sc - fy) > 4.0f) {
+                    top = us.y / sc;
+                    src = 2;
+                }
+            }
+        }
+        if (i == 0 && (gTick % 30) == 0)
+            logLine([NSString stringWithFormat:@"p0 tr=%p hd=%p fy=%.0f top=%.0f src=%d", tr, hd, fy, top, src]);
+
         if (top < bot) { float t = top; top = bot; bot = t; }
         float h = top - bot;
-        if (h < 14) h = 14;
+        if (h < 20) h = 20;
         float w = h * 0.55f;
         gBoxes[n++] = CGRectMake(cx - w * 0.5f, vb.size.height - top, w, h);
     }
