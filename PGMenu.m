@@ -25,13 +25,56 @@ static void logLine(NSString *s) {
     [[old stringByAppendingFormat:@"%@\n", s] writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
+/* auth_v2 body: u16 keyBytes, u16 valBytes, UTF-16 chars with a per-capture byte shift */
+static void decodeBody(NSData *d, char *out, int outsz) {
+    out[0] = 0;
+    const uint8_t *b = d.bytes;
+    NSUInteger n = d.length;
+    if (!b || n < 6) return;
+    int kb0 = b[0] | (b[1] << 8);
+    if (kb0 <= 0 || kb0 > 60 || n < (NSUInteger)(4 + kb0)) return;
+    int shift = -1;
+    for (int s = 0; s < 256 && shift < 0; s++) {
+        int ok = 1;
+        for (int i = 0; i < kb0 / 2; i++) {
+            char cc = (char)((b[4 + i * 2] + s) & 0xFF);
+            if (!((cc >= 'a' && cc <= 'z') || (cc >= '0' && cc <= '9') || cc == '_')) { ok = 0; break; }
+        }
+        if (ok) shift = s;
+    }
+    if (shift < 0) return;
+    char buf[1400];
+    int bl = 0;
+    NSUInteger pos = 0;
+    while (pos + 4 <= n && bl < 1300) {
+        int kb = b[pos] | (b[pos + 1] << 8);
+        int vb = b[pos + 2] | (b[pos + 3] << 8);
+        pos += 4;
+        int kc = kb / 2, vc = vb / 2;
+        if (kc < 0 || kc > 60 || vc < 0 || vc > 600) break;
+        if (pos + (NSUInteger)kb + (NSUInteger)vb > n) break;
+        for (int i = 0; i < kc && bl < 1300; i++) buf[bl++] = (char)((b[pos + i * 2] + shift) & 0xFF);
+        if (bl < 1300) buf[bl++] = '=';
+        pos += kb;
+        for (int i = 0; i < vc && bl < 1300; i++) {
+            char cc = (char)((b[pos + i * 2] + shift) & 0xFF);
+            if (cc >= 32 && cc < 127) buf[bl++] = cc;
+        }
+        if (bl < 1300) buf[bl++] = ' ';
+        pos += vb;
+    }
+    buf[bl] = 0;
+    snprintf(out, outsz, "%s", buf);
+}
+
 static void logResp(NSData *d, NSURLResponse *r) {
     NSInteger code = [(NSHTTPURLResponse *)r statusCode];
-    NSMutableString *hx = [NSMutableString string];
-    const uint8_t *p = d.bytes;
-    NSUInteger n = MIN((NSUInteger)600, d.length);
-    for (NSUInteger i = 0; i < n; i++) [hx appendFormat:@"%02x", p[i]];
-    logLine([NSString stringWithFormat:@"resp %ld len=%lu hex=%@", (long)code, (unsigned long)d.length, hx]);
+    char dec[1500];
+    decodeBody(d, dec, sizeof(dec));
+    if (dec[0])
+        logLine([NSString stringWithFormat:@"resp %ld len=%lu :: %s", (long)code, (unsigned long)d.length, dec]);
+    else
+        logLine([NSString stringWithFormat:@"resp %ld len=%lu (undecoded)", (long)code, (unsigned long)d.length]);
 }
 
 @interface ESPView : UIView
@@ -211,11 +254,9 @@ static void note(NSURLRequest *req, NSData *body, char path) {
     if (!req) return;
     if (![req.URL.path containsString:@"auth_v2"]) return;
     NSData *b = body ?: req.HTTPBody;
-    NSMutableString *hex = [NSMutableString string];
-    const uint8_t *p = b.bytes;
-    NSUInteger n = MIN((NSUInteger)400, b.length);
-    for (NSUInteger i = 0; i < n; i++) [hex appendFormat:@"%02x", p[i]];
-    logLine([NSString stringWithFormat:@"req path=%c len=%lu hex=%@", path, (unsigned long)b.length, hex]);
+    char dec[1500];
+    decodeBody(b, dec, sizeof(dec));
+    logLine([NSString stringWithFormat:@"req path=%c len=%lu :: %s", path, (unsigned long)b.length, dec]);
 }
 
 static IMP o_ch, o_del, o_plain, o_up, o_upd, o_sess;
