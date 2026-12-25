@@ -197,7 +197,7 @@ static void *gCamCls, *gTrCls, *gV3Cls, *gPlCls, *gBoolCls, *gBoundsCls, *gDmgCl
 static void *gGetMain, *gW2S, *gGetPos, *gInvoke, *gGetTransform, *gRotate3, *gInvPt, *gMGetText;
 static void *gPvCls, *gMIsMine, *gGetBounds, *gMIsEnemyTo, *gMIsDead;
 static void *gFindAll, *gClsType, *gTypeObj, *gGoCls, *gGoName, *gGoTr, *gZcCls, *gZcField, *gTrParent;
-static void *gGoGetComp, *gColTypeObj;
+static void *gGoGetComps, *gColTypeObj;
 static BOOL gMiscResolved;
 
 static BOOL resolveESP(void) {
@@ -242,7 +242,7 @@ static void resolveMisc(void) {
     if (gGoCls) {
         gGoName = methodOn(gGoCls, "get_name", 0);
         gGoTr   = methodOn(gGoCls, "get_transform", 0);
-        gGoGetComp = methodOn(gGoCls, "GetComponentInChildren", 1);
+        gGoGetComps = methodOn(gGoCls, "GetComponentsInChildren", 1);
     }
     if (gColCls && gClsType && gTypeObj) {
         void *ty = ((void *(*)(void *))gClsType)(gColCls);
@@ -254,8 +254,8 @@ static void resolveMisc(void) {
     }
     void *objCls = findClass("UnityEngine", "Object");
     if (objCls) gFindAll = methodOn(objCls, "FindObjectsOfType", 1);
-    logLine([NSString stringWithFormat:@"misc go=%p name=%p fa=%p zc=%p par=%p gic=%p col=%p",
-             gGoCls, gGoName, gFindAll, gZcCls, gTrParent, gGoGetComp, gColTypeObj]);
+    logLine([NSString stringWithFormat:@"misc go=%p name=%p fa=%p zc=%p gics=%p col=%p",
+             gGoCls, gGoName, gFindAll, gZcCls, gGoGetComps, gColTypeObj]);
 }
 
 static V3 readV3(void *o) {
@@ -298,6 +298,33 @@ static BOOL boundsOf(void *col, V3 *c, V3 *e) {
     c->x = b[0]; c->y = b[1]; c->z = b[2];
     e->x = b[3]; e->y = b[4]; e->z = b[5];
     return (e->y > 0.001f && e->y < 100000.0f);
+}
+
+/* union of all child colliders -> full body box */
+static BOOL unionBounds(void *go, V3 *c, V3 *e) {
+    if (!go || !gGoGetComps || !gColTypeObj) return NO;
+    void *ac[1] = { gColTypeObj };
+    void *ex = NULL;
+    void *arr = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGoGetComps, go, ac, &ex);
+    if (!arr || ex) return NO;
+    int32_t n = *(int32_t *)((char *)arr + 0x18);
+    void **it = (void **)((char *)arr + 0x20);
+    if (n <= 0 || n > 32) return NO;
+    float minY = 1e9f, maxY = -1e9f, minX = 1e9f, maxX = -1e9f, cx = 0, cz = 0;
+    int cnt = 0;
+    for (int i = 0; i < n; i++) {
+        V3 cc, ee;
+        if (!boundsOf(it[i], &cc, &ee)) continue;
+        if (cc.y - ee.y < minY) minY = cc.y - ee.y;
+        if (cc.y + ee.y > maxY) maxY = cc.y + ee.y;
+        if (cc.x - ee.x < minX) minX = cc.x - ee.x;
+        if (cc.x + ee.x > maxX) maxX = cc.x + ee.x;
+        cx += cc.x; cz += cc.z; cnt++;
+    }
+    if (cnt == 0) return NO;
+    c->x = cx / cnt; c->z = cz / cnt; c->y = (minY + maxY) * 0.5f;
+    e->x = (maxX - minX) * 0.5f; e->y = (maxY - minY) * 0.5f; e->z = e->x;
+    return YES;
 }
 
 /* 0 = unknown, 1 = teammate, 2 = enemy */
@@ -364,13 +391,46 @@ static void refreshState(void **items, int32_t sz) {
     }
 }
 
-/* Campaign zombies: prefab names from ZombieCreator.zombiePrefabs (0xA0); match roots only */
+/* Campaign zombies + boss: prefab names from ZombieCreator (0x88 wave + 0xA0) + "boss" name match */
 static void *gZmbTr[64];
 static void *gZmbGo[64];
 static int gZmbN, gGoTotal, gZmbScanTick = -9999;
 static char gZmbSample[64];
-static char gPfNames[8][48];
+static char gPfNames[12][48];
 static int gPfN;
+
+static void addPrefabs(void *zc, int off) {
+    void *pl = *(void **)((char *)zc + off);
+    if (!pl) return;
+    int32_t pn = *(int32_t *)((char *)pl + 0x18);
+    void *pa = *(void **)((char *)pl + 0x10);
+    if (pn <= 0 || !pa || pn > 64) return;
+    void **pit = (void **)((char *)pa + 0x20);
+    for (int i = 0; i < pn && gPfN < 12; i++) {
+        void *go = pit[i];
+        if (!go) continue;
+        void *e2 = NULL;
+        void *ns = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGoName, go, NULL, &e2);
+        if (ns && !e2) readStr(ns, gPfNames[gPfN], 48);
+        if (gPfNames[gPfN][0]) gPfN++;
+    }
+}
+
+static BOOL nameHit(const char *nm) {
+    for (int k = 0; k < gPfN; k++) {
+        size_t L = strlen(gPfNames[k]);
+        if (L > 0 && strncmp(nm, gPfNames[k], L) == 0) return YES;
+    }
+    for (char *q = nm; q[0] && q[1] && q[2] && q[3]; q++) {
+        if ((q[0] == 'b' || q[0] == 'B') && (q[1] == 'o' || q[1] == 'O') && (q[2] == 's' || q[2] == 'S') && (q[3] == 's' || q[3] == 'S')) return YES;
+    }
+    if (gPfN == 0) {
+        for (char *q = nm; q[0] && q[1] && q[2]; q++) {
+            if ((q[0] == 'z' || q[0] == 'Z') && (q[1] == 'o' || q[1] == 'O') && (q[2] == 'm' || q[2] == 'M')) return YES;
+        }
+    }
+    return NO;
+}
 
 static void refreshZombies(void) {
     if (gTick - gZmbScanTick < 8 && gZmbN > 0) return;
@@ -387,22 +447,8 @@ static void refreshZombies(void) {
             void *zc = NULL;
             ((void (*)(void *, void *))fs)(gZcField, &zc);
             if (zc && *(void **)zc == gZcCls) {
-                void *pl = *(void **)((char *)zc + 0xA0);
-                if (pl) {
-                    int32_t pn = *(int32_t *)((char *)pl + 0x18);
-                    void *pa = *(void **)((char *)pl + 0x10);
-                    if (pn > 0 && pa && pn < 64) {
-                        void **pit = (void **)((char *)pa + 0x20);
-                        for (int i = 0; i < pn && gPfN < 8; i++) {
-                            void *go = pit[i];
-                            if (!go) continue;
-                            void *e2 = NULL;
-                            void *ns = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGoName, go, NULL, &e2);
-                            if (ns && !e2) readStr(ns, gPfNames[gPfN], 48);
-                            if (gPfNames[gPfN][0]) gPfN++;
-                        }
-                    }
-                }
+                addPrefabs(zc, 0x88);   /* waveZombiePrefabs (boss) */
+                addPrefabs(zc, 0xA0);   /* zombiePrefabs */
             }
         }
     }
@@ -428,19 +474,7 @@ static void refreshZombies(void) {
         char nm[64];
         readStr(ns, nm, sizeof(nm));
         if (!nm[0]) continue;
-
-        BOOL hit = NO;
-        if (gPfN > 0) {
-            for (int k = 0; k < gPfN; k++) {
-                size_t L = strlen(gPfNames[k]);
-                if (L > 0 && strncmp(nm, gPfNames[k], L) == 0) { hit = YES; break; }
-            }
-        } else {
-            for (char *q = nm; q[0] && q[1] && q[2]; q++) {
-                if ((q[0] == 'z' || q[0] == 'Z') && (q[1] == 'o' || q[1] == 'O') && (q[2] == 'm' || q[2] == 'M')) { hit = YES; break; }
-            }
-        }
-        if (!hit) continue;
+        if (!nameHit(nm)) continue;
 
         void *e3 = NULL;
         void *tr = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGoTr, go, NULL, &e3);
@@ -542,16 +576,11 @@ static void drawESP(void) {
     for (int i = 0; i < scanN && (n < 32 || doAim); i++) {
         void *p = NULL;
         void *tr = NULL;
-        void *col = NULL;
+        V3 c, e;
+        BOOL haveBounds = NO;
         if (zmbMode) {
             tr = gZmbTr[i];
-            if (gZmbGo[i] && gGoGetComp && gColTypeObj) {
-                void *ac[1] = { gColTypeObj };
-                void *e5 = NULL;
-                col = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGoGetComp, gZmbGo[i], ac, &e5);
-                if (e5) col = NULL;
-                if (col) nCol++;
-            }
+            if (gZmbGo[i] && unionBounds(gZmbGo[i], &c, &e)) { haveBounds = YES; nCol++; }
         } else {
             if (i == gMeIdx) continue;
             if (gTeamOf[i] == 1) continue;
@@ -560,7 +589,8 @@ static void drawESP(void) {
             p = items[i];
             if (!p || (gPlCls && *(void **)p != gPlCls)) continue;
             tr = *(void **)((char *)p + 0x488);
-            col = *(void **)((char *)p + 0x1B8);
+            void *col = *(void **)((char *)p + 0x1B8);
+            if (col && boundsOf(col, &c, &e)) haveBounds = YES;
         }
         if (!tr || (gTrCls && *(void **)tr != gTrCls)) continue;
 
@@ -568,9 +598,8 @@ static void drawESP(void) {
         float sxAim = 0, syAim = 0;
         BOOL haveScreen = NO;
         int src = 0;
-        V3 c, e;
-        if (col && boundsOf(col, &c, &e)) {
-            float topMul = zmbMode ? 1.55f : 1.0f;   /* collider stops at chest; extend to head */
+        if (haveBounds) {
+            float topMul = zmbMode ? 1.15f : 1.0f;
             V3 tw = { c.x, c.y + e.y * topMul, c.z };
             V3 bw = { c.x, c.y - e.y, c.z };
             void *at[1] = { &tw }, *ab[1] = { &bw };
@@ -600,7 +629,7 @@ static void drawESP(void) {
         if (src == 3) {
             if (zmbMode) {
                 aimPos = c;
-                aimPos.y = c.y + e.y * 1.15f;      /* head level */
+                aimPos.y = c.y + e.y * 0.8f;
                 haveAim = YES;
                 V3 cc = aimPos;
                 void *ac[1] = { &cc };
@@ -752,10 +781,11 @@ static void drawESP(void) {
     }
 
     if ((gTick % 30) == 0)
-        logLine([NSString stringWithFormat:@"esp n=%d sz=%d me=%d en=%d dead=%d tgt=%d rad=%d zmb=%d col=%d go=%d nm=%s pf=%s|%s|%s|%s",
+        logLine([NSString stringWithFormat:@"esp n=%d sz=%d me=%d en=%d dead=%d tgt=%d rad=%d zmb=%d col=%d go=%d nm=%s pf=%s|%s|%s|%s|%s",
                  gBoxCount, scanN, gMeIdx, nEnemy, nDead, haveTarget, gRadarCount, gZmbN, nCol, gGoTotal, gZmbSample,
                  gPfN > 0 ? gPfNames[0] : "-", gPfN > 1 ? gPfNames[1] : "-",
-                 gPfN > 2 ? gPfNames[2] : "-", gPfN > 3 ? gPfNames[3] : "-"]);
+                 gPfN > 2 ? gPfNames[2] : "-", gPfN > 3 ? gPfNames[3] : "-",
+                 gPfN > 4 ? gPfNames[4] : "-"]);
     dispatch_async(dispatch_get_main_queue(), ^{ [gEspView setNeedsDisplay]; });
 }
 
