@@ -27,7 +27,9 @@ static void logLine(NSString *s) {
 
 /* auth_v2 body: u16 keyBytes, u16 valBytes, UTF-16 chars with a per-capture 16-bit shift */
 static const char *gKeys[] = { "device_id", "cpu_model", "ram", "uniq_id", "apk_sig", "version",
-                               "cpu_frequency", "platform", "hash", "id_seed", "app_check_status", "cpu_cores" };
+                               "cpu_frequency", "platform", "hash", "id_seed", "app_check_status", "cpu_cores",
+                               "status", "err", "err_code", "req_id", "msg", "message",
+                               "app_version", "token", "meta_urls", "bundles", "result", "code" };
 
 static int findShift(const uint8_t *b, NSUInteger n) {
     if (n < 6) return -1;
@@ -44,7 +46,7 @@ static int findShift(const uint8_t *b, NSUInteger n) {
         }
         if (!ok) continue;
         key[kc] = 0;
-        for (int k = 0; k < 12; k++)
+        for (int k = 0; k < 24; k++)
             if (strcmp(key, gKeys[k]) == 0) return s;
     }
     return -1;
@@ -83,7 +85,7 @@ static void decodeBody(NSData *d, char *out, int outsz) {
 
 /* Values the server accepted in the official capture; id_seed stays the client's fresh one. */
 static const char *overrideValue(const char *key) {
-    if (strcmp(key, "device_id") == 0)    return "B776AD4A-7835-483E-A03D-8833A5534205";
+    if (strcmp(key, "device_id") == 0)    return "9D66083C-576E-449C-A565-80604FD24211";
     if (strcmp(key, "hash") == 0)         return "9120219b-2580-44ac-b9d7-79c4c847de0d";
     if (strcmp(key, "uniq_id") == 0)      return "332489474";
     if (strcmp(key, "device_model") == 0) return "iPhone17,4";
@@ -126,7 +128,7 @@ static NSData *rewriteAuthBody(NSData *orig) {
             int L = (int)strlen(ov);
             memcpy(val, ov, L);
             val[L] = 0;
-            vc = (strcmp(key, "app_check_status") == 0) ? (L + 1) : L;
+            vc = L;
             vb = vc * 2;
             changed = 1;
         }
