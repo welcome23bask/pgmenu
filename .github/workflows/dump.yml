@@ -34,16 +34,19 @@ jobs:
           OUTDIR="$(dirname "$DLL")"
           dotnet "$DLL" "$BIN" "$META" "$OUTDIR" > log.txt 2>&1 || true
           echo "$OUTDIR" > outdir.txt
-      - name: zombiecreator
+      - name: zombieanim
         run: |
           OUTDIR=$(cat outdir.txt)
           D="$OUTDIR/dump.cs"
-          echo "### struct ZombieCreator.丟下丞丂丆专不丗上"
-          sed -n '283825,283845p' "$D"
-          echo "### ZombieCreator fields"
-          sed -n '284131,284200p' "$D"
-          echo "### other monster classes"
-          grep -n "class .*Monster\|class .*Enemy\|class .*Creep" "$D" | head -30 || true
+          echo "### who has PlayAnimationZombieRun"
+          grep -n "PlayAnimationZombieRun\|PlayZombieRun\|PlayZombieAttack" "$D" | head -20 || true
+          for L in 29461 111246; do
+            S=$(awk -v l=$L 'NR<=l && /^(public|internal) (sealed |abstract |static )?class/ {n=NR} END{print n}' "$D")
+            echo "### line $L -> class at $S"
+            sed -n "${S},$((S+35))p" "$D"
+          done
+          echo "### ZombieGameView"
+          sed -n '391249,391320p' "$D"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
