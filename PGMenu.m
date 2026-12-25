@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
+#import <unistd.h>
 
 typedef struct { float x, y, z; } V3;
 
@@ -115,26 +116,31 @@ static PGM *gMenuTarget;
 
 #pragma mark - App Attest bypass
 
-static int gAttestTries;
+static BOOL gAttestDone = NO;
+
+static void attestSwizzle(Class c, int tries) {
+    Method m = class_getInstanceMethod(c, @selector(isSupported));
+    if (m) method_setImplementation(m, imp_implementationWithBlock(^BOOL(id _self) { return NO; }));
+    Method cm = class_getClassMethod(c, @selector(isSupported));
+    if (cm) method_setImplementation(cm, imp_implementationWithBlock(^BOOL(id _self) { return NO; }));
+    gAttestDone = YES;
+    logLine([NSString stringWithFormat:@"isSupported -> NO (tries=%d t=%.2f inst=%d cls=%d)",
+             tries, CFAbsoluteTimeGetCurrent(), m != NULL, cm != NULL]);
+}
 
 static void hookAttest(void) {
-    static BOOL done = NO;
-    if (done) return;
+    if (gAttestDone) return;
     dlopen("/System/Library/Frameworks/DeviceCheck.framework/DeviceCheck", RTLD_NOW);
     Class c = NSClassFromString(@"DCAppAttestService");
-    if (!c) {
-        if (gAttestTries++ < 100)
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC),
-                           dispatch_get_main_queue(), ^{ hookAttest(); });
-        else
-            logLine(@"DCAppAttestService never appeared");
-        return;
-    }
-    Method m = class_getInstanceMethod(c, @selector(isSupported));
-    if (!m) { logLine(@"no isSupported"); return; }
-    method_setImplementation(m, imp_implementationWithBlock(^BOOL(id _self) { return NO; }));
-    done = YES;
-    logLine(@"isSupported -> NO");
+    if (c) { attestSwizzle(c, 0); return; }
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        for (int i = 1; i <= 5000 && !gAttestDone; i++) {
+            Class cc = NSClassFromString(@"DCAppAttestService");
+            if (cc) { attestSwizzle(cc, i); return; }
+            usleep(1000);
+        }
+        if (!gAttestDone) logLine(@"DCAppAttestService never appeared");
+    });
 }
 
 #pragma mark - il2cpp
@@ -453,7 +459,7 @@ static void refreshState(void **items, int32_t sz) {
     }
 }
 
-/* Campaign zombies + boss: prefab names from ZombieCreator (0x88 wave + 0xA0) + "boss" name match */
+/* Campaign zombies + boss */
 static void *gZmbTr[64];
 static void *gZmbGo[64];
 static int gZmbN, gGoTotal, gZmbScanTick = -9999;
