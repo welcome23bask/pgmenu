@@ -34,13 +34,16 @@ jobs:
           OUTDIR="$(dirname "$DLL")"
           dotnet "$DLL" "$BIN" "$META" "$OUTDIR" > log.txt 2>&1 || true
           echo "$OUTDIR" > outdir.txt
-      - name: dmg
+      - name: zombie
         run: |
           OUTDIR=$(cat outdir.txt)
           D="$OUTDIR/dump.cs"
-          N=$(grep -n "class PlayerDamageable" "$D" | head -1 | cut -d: -f1)
-          echo "PlayerDamageable at $N"
-          if [ -n "$N" ]; then sed -n "${N},$((N+150))p" "$D"; fi
+          echo "### zombie classes"
+          grep -n "class .*Zombie" "$D" | head -40 || true
+          echo "### bot classes"
+          grep -n "class .*Bot" "$D" | head -40 || true
+          echo "### zombie refs"
+          grep -n -i "zombie" "$D" | head -60 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
