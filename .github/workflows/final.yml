@@ -1,5 +1,11 @@
 name: final
-on: [workflow_dispatch]
+on:
+  workflow_dispatch:
+    inputs:
+      label:
+        description: 'Release label (e.g. iPad or iPhone)'
+        required: false
+        default: ''
 permissions:
   contents: write
 jobs:
@@ -54,4 +60,8 @@ jobs:
       - name: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create final-${{ github.run_number }} --title final-${{ github.run_number }} final.ipa
+        run: |
+          NAME="final-${{ github.run_number }}"
+          L="${{ github.event.inputs.label }}"
+          if [ -n "$L" ]; then NAME="${NAME}-${L}"; fi
+          gh release create "$NAME" --title "$NAME" final.ipa
