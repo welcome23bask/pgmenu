@@ -570,7 +570,8 @@ static void drawESP(void) {
         int src = 0;
         V3 c, e;
         if (col && boundsOf(col, &c, &e)) {
-            V3 tw = { c.x, c.y + e.y, c.z };
+            float topMul = zmbMode ? 1.55f : 1.0f;   /* collider stops at chest; extend to head */
+            V3 tw = { c.x, c.y + e.y * topMul, c.z };
             V3 bw = { c.x, c.y - e.y, c.z };
             void *at[1] = { &tw }, *ab[1] = { &bw };
             exc = NULL;
@@ -599,7 +600,7 @@ static void drawESP(void) {
         if (src == 3) {
             if (zmbMode) {
                 aimPos = c;
-                aimPos.y = c.y + e.y * 0.35f;
+                aimPos.y = c.y + e.y * 1.15f;      /* head level */
                 haveAim = YES;
                 V3 cc = aimPos;
                 void *ac[1] = { &cc };
