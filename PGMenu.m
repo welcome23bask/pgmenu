@@ -25,7 +25,7 @@ static void logLine(NSString *s) {
     [[old stringByAppendingFormat:@"%@\n", s] writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
-/* auth_v2 body: u16 keyBytes, u16 valBytes, UTF-16 chars with a per-capture byte shift */
+/* auth_v2 body: u16 keyBytes, u16 valBytes, UTF-16 chars with a per-capture 16-bit shift */
 static void decodeBody(NSData *d, char *out, int outsz) {
     out[0] = 0;
     const uint8_t *b = d.bytes;
@@ -65,6 +65,90 @@ static void decodeBody(NSData *d, char *out, int outsz) {
     }
     buf[bl] = 0;
     snprintf(out, outsz, "%s", buf);
+}
+
+/* Rewrite app_check_status to the exact literal the official app sends ("unavailable"),
+   keeping every other field (fresh id_seed, device_id, device_model) untouched. */
+static NSData *rewriteAuthBody(NSData *orig) {
+    const uint8_t *b = orig.bytes;
+    NSUInteger n = orig.length;
+    if (!b || n < 8) return nil;
+    int kb0 = b[0] | (b[1] << 8);
+    if (kb0 <= 0 || kb0 > 60 || n < (NSUInteger)(4 + kb0)) return nil;
+    int shift = -1;
+    for (int s = 0; s < 256 && shift < 0; s++) {
+        int ok = 1;
+        for (int i = 0; i < kb0 / 2; i++) {
+            char cc = (char)((b[4 + i * 2] + s) & 0xFF);
+            if (!((cc >= 'a' && cc <= 'z') || (cc >= '0' && cc <= '9') || cc == '_')) { ok = 0; break; }
+        }
+        if (ok) shift = s;
+    }
+    if (shift < 0) return nil;
+    uint8_t p0 = (uint8_t)((b[4] + shift) & 0xFF);
+    uint16_t raw0 = (uint16_t)(b[4] | (b[5] << 8));
+    uint16_t k16 = (uint16_t)(p0 - raw0);
+
+    NSMutableData *out = [NSMutableData dataWithCapacity:n];
+    NSUInteger pos = 0;
+    int changed = 0;
+    while (pos + 4 <= n) {
+        int kb = b[pos] | (b[pos + 1] << 8);
+        int vb = b[pos + 2] | (b[pos + 3] << 8);
+        NSUInteger p = pos + 4;
+        if (kb < 0 || vb < 0 || kb > 120 || vb > 1600 || p + (NSUInteger)kb + (NSUInteger)vb > n) return nil;
+        int kc = kb / 2, vc = vb / 2;
+        char key[64], val[800];
+        int kk = kc < 63 ? kc : 63;
+        for (int i = 0; i < kk; i++) key[i] = (char)((b[p + i * 2] + shift) & 0xFF);
+        key[kk] = 0;
+        int vv = vc < 799 ? vc : 799;
+        for (int i = 0; i < vv; i++) val[i] = (char)((b[p + kb + i * 2] + shift) & 0xFF);
+        val[vv] = 0;
+        pos = p + (NSUInteger)kb + (NSUInteger)vb;
+
+        if (strcmp(key, "app_check_status") == 0 && strcmp(val, "unavailable") != 0) {
+            snprintf(val, sizeof(val), "unavailable");
+            vc = (int)strlen(val);
+            vb = vc * 2;
+            changed = 1;
+        }
+        uint16_t hkb = (uint16_t)kb, hvb = (uint16_t)vb;
+        [out appendBytes:&hkb length:2];
+        [out appendBytes:&hvb length:2];
+        for (int i = 0; i < kc; i++) {
+            uint16_t raw = (uint16_t)((uint8_t)key[i] - k16);
+            [out appendBytes:&raw length:2];
+        }
+        for (int i = 0; i < vc; i++) {
+            uint16_t raw = (uint16_t)((uint8_t)val[i] - k16);
+            [out appendBytes:&raw length:2];
+        }
+    }
+    if (!changed) return nil;
+    return out;
+}
+
+static NSData *fixData(NSData *body) {
+    if (!body || body.length < 8) return body;
+    NSData *nb = rewriteAuthBody(body);
+    if (!nb) return body;
+    char dec[1500];
+    decodeBody(nb, dec, sizeof(dec));
+    logLine([NSString stringWithFormat:@"REWRITE auth_v2 len=%lu -> %lu :: %s",
+             (unsigned long)body.length, (unsigned long)nb.length, dec]);
+    return nb;
+}
+
+static NSURLRequest *fixReq(NSURLRequest *req) {
+    if (!req || ![req.URL.path containsString:@"auth_v2"]) return req;
+    NSData *body = req.HTTPBody;
+    NSData *nb = fixData(body);
+    if (nb == body) return req;
+    NSMutableURLRequest *m = [req mutableCopy];
+    m.HTTPBody = nb;
+    [m setValue:[NSString stringWithFormat:@"%lu", (unsigned long)nb.length] forHTTPHeaderField:@"Content-Length"];
+    return m;
 }
 
 static void logResp(NSData *d, NSURLResponse *r) {
@@ -263,23 +347,28 @@ static IMP o_ch, o_del, o_plain, o_up, o_upd, o_sess;
 
 static id h_ch(id self, SEL _cmd, NSURLRequest *req, void (^ch)(NSData *, NSURLResponse *, NSError *)) {
     note(req, nil, 'c');
-    return ((id (*)(id, SEL, NSURLRequest *, void (^)(NSData *, NSURLResponse *, NSError *)))o_ch)(self, _cmd, req, ch);
+    NSURLRequest *r2 = fixReq(req);
+    return ((id (*)(id, SEL, NSURLRequest *, void (^)(NSData *, NSURLResponse *, NSError *)))o_ch)(self, _cmd, r2, ch);
 }
 static id h_del(id self, SEL _cmd, NSURLRequest *req, id del) {
     note(req, nil, 'd');
-    return ((id (*)(id, SEL, NSURLRequest *, id))o_del)(self, _cmd, req, del);
+    NSURLRequest *r2 = fixReq(req);
+    return ((id (*)(id, SEL, NSURLRequest *, id))o_del)(self, _cmd, r2, del);
 }
 static id h_plain(id self, SEL _cmd, NSURLRequest *req) {
     note(req, nil, 'p');
-    return ((id (*)(id, SEL, NSURLRequest *))o_plain)(self, _cmd, req);
+    NSURLRequest *r2 = fixReq(req);
+    return ((id (*)(id, SEL, NSURLRequest *))o_plain)(self, _cmd, r2);
 }
 static id h_up(id self, SEL _cmd, NSURLRequest *req, NSData *data) {
     note(req, data, 'u');
-    return ((id (*)(id, SEL, NSURLRequest *, NSData *))o_up)(self, _cmd, req, data);
+    NSData *d2 = (req && [req.URL.path containsString:@"auth_v2"]) ? fixData(data) : data;
+    return ((id (*)(id, SEL, NSURLRequest *, NSData *))o_up)(self, _cmd, req, d2);
 }
 static id h_upd(id self, SEL _cmd, NSURLRequest *req, NSData *data, id del) {
     note(req, data, 'U');
-    return ((id (*)(id, SEL, NSURLRequest *, NSData *, id))o_upd)(self, _cmd, req, data, del);
+    NSData *d2 = (req && [req.URL.path containsString:@"auth_v2"]) ? fixData(data) : data;
+    return ((id (*)(id, SEL, NSURLRequest *, NSData *, id))o_upd)(self, _cmd, req, d2, del);
 }
 static id h_sess(id self, SEL _cmd, NSURLSessionConfiguration *cfg, id del, NSOperationQueue *q) {
     id d = del ? [PGDlg wrap:del] : del;
