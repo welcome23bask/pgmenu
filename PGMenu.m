@@ -26,22 +26,36 @@ static void logLine(NSString *s) {
 }
 
 /* auth_v2 body: u16 keyBytes, u16 valBytes, UTF-16 chars with a per-capture 16-bit shift */
+static const char *gKeys[] = { "device_id", "cpu_model", "ram", "uniq_id", "apk_sig", "version",
+                               "cpu_frequency", "platform", "hash", "id_seed", "app_check_status", "cpu_cores" };
+
+static int findShift(const uint8_t *b, NSUInteger n) {
+    if (n < 6) return -1;
+    int kb0 = b[0] | (b[1] << 8);
+    if (kb0 <= 0 || kb0 > 40 || n < (NSUInteger)(4 + kb0)) return -1;
+    int kc = kb0 / 2;
+    for (int s = 0; s < 256; s++) {
+        char key[40];
+        int ok = 1;
+        for (int i = 0; i < kc; i++) {
+            char c = (char)((b[4 + i * 2] + s) & 0xFF);
+            if (!((c >= 'a' && c <= 'z') || c == '_')) { ok = 0; break; }
+            key[i] = c;
+        }
+        if (!ok) continue;
+        key[kc] = 0;
+        for (int k = 0; k < 12; k++)
+            if (strcmp(key, gKeys[k]) == 0) return s;
+    }
+    return -1;
+}
+
 static void decodeBody(NSData *d, char *out, int outsz) {
     out[0] = 0;
     const uint8_t *b = d.bytes;
     NSUInteger n = d.length;
     if (!b || n < 6) return;
-    int kb0 = b[0] | (b[1] << 8);
-    if (kb0 <= 0 || kb0 > 60 || n < (NSUInteger)(4 + kb0)) return;
-    int shift = -1;
-    for (int s = 0; s < 256 && shift < 0; s++) {
-        int ok = 1;
-        for (int i = 0; i < kb0 / 2; i++) {
-            char cc = (char)((b[4 + i * 2] + s) & 0xFF);
-            if (!((cc >= 'a' && cc <= 'z') || (cc >= '0' && cc <= '9') || cc == '_')) { ok = 0; break; }
-        }
-        if (ok) shift = s;
-    }
+    int shift = findShift(b, n);
     if (shift < 0) return;
     char buf[1400];
     int bl = 0;
@@ -67,23 +81,23 @@ static void decodeBody(NSData *d, char *out, int outsz) {
     snprintf(out, outsz, "%s", buf);
 }
 
-/* Rewrite app_check_status to the exact literal the official app sends ("unavailable"),
-   keeping every other field (fresh id_seed, device_id, device_model) untouched. */
+/* Values the server accepted in the official capture; id_seed stays the client's fresh one. */
+static const char *overrideValue(const char *key) {
+    if (strcmp(key, "device_id") == 0)    return "B776AD4A-7835-483E-A03D-8833A5534205";
+    if (strcmp(key, "hash") == 0)         return "9120219b-2580-44ac-b9d7-79c4c847de0d";
+    if (strcmp(key, "uniq_id") == 0)      return "332489474";
+    if (strcmp(key, "device_model") == 0) return "iPhone17,4";
+    if (strcmp(key, "ram") == 0)          return "7653";
+    if (strcmp(key, "cpu_cores") == 0)    return "6";
+    if (strcmp(key, "app_check_status") == 0) return "unavailable";
+    return NULL;
+}
+
 static NSData *rewriteAuthBody(NSData *orig) {
     const uint8_t *b = orig.bytes;
     NSUInteger n = orig.length;
     if (!b || n < 8) return nil;
-    int kb0 = b[0] | (b[1] << 8);
-    if (kb0 <= 0 || kb0 > 60 || n < (NSUInteger)(4 + kb0)) return nil;
-    int shift = -1;
-    for (int s = 0; s < 256 && shift < 0; s++) {
-        int ok = 1;
-        for (int i = 0; i < kb0 / 2; i++) {
-            char cc = (char)((b[4 + i * 2] + s) & 0xFF);
-            if (!((cc >= 'a' && cc <= 'z') || (cc >= '0' && cc <= '9') || cc == '_')) { ok = 0; break; }
-        }
-        if (ok) shift = s;
-    }
+    int shift = findShift(b, n);
     if (shift < 0) return nil;
     uint8_t p0 = (uint8_t)((b[4] + shift) & 0xFF);
     uint16_t raw0 = (uint16_t)(b[4] | (b[5] << 8));
@@ -107,9 +121,12 @@ static NSData *rewriteAuthBody(NSData *orig) {
         val[vv] = 0;
         pos = p + (NSUInteger)kb + (NSUInteger)vb;
 
-        if (strcmp(key, "app_check_status") == 0 && strcmp(val, "unavailable") != 0) {
-            snprintf(val, sizeof(val), "unavailable");
-            vc = (int)strlen(val);
+        const char *ov = overrideValue(key);
+        if (ov) {
+            int L = (int)strlen(ov);
+            memcpy(val, ov, L);
+            val[L] = 0;
+            vc = (strcmp(key, "app_check_status") == 0) ? (L + 1) : L;
             vb = vc * 2;
             changed = 1;
         }
