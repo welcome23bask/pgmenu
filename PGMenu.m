@@ -336,28 +336,65 @@ static void refreshState(void **items, int32_t sz) {
     if (gListSz == sz && (gTick - gRefTick) < 15) return;
     gListSz = sz;
     gRefTick = gTick;
-    gMeIdx = -1;
-    gMeTr = NULL;
-    gMeDmg = NULL;
-    gMePlayer = NULL;
+
+    int newIdx = -1;
+    void *newTr = NULL, *newDmg = NULL;
 
     for (int i = 0; i < sz && i < 64; i++) {
         void *p = items[i];
         if (!p || (gPlCls && *(void **)p != gPlCls)) continue;
         if (isMineOf(p)) {
-            gMeIdx = i;
-            gMePlayer = p;
-            gMeTr  = *(void **)((char *)p + 0x488);
-            gMeDmg = *(void **)((char *)p + 0x778);
+            newIdx = i;
+            newTr  = *(void **)((char *)p + 0x488);
+            newDmg = *(void **)((char *)p + 0x778);
             break;
         }
     }
-    if (gMeIdx < 0 && sz == 1 && items[0] && (!gPlCls || *(void **)items[0] == gPlCls)) {
-        gMeIdx = 0;
-        gMePlayer = items[0];
-        gMeTr  = *(void **)((char *)gMePlayer + 0x488);
-        gMeDmg = *(void **)((char *)gMePlayer + 0x778);
+    if (newIdx < 0 && sz == 1 && items[0] && (!gPlCls || *(void **)items[0] == gPlCls)) {
+        newIdx = 0;
+        newTr  = *(void **)((char *)items[0] + 0x488);
+        newDmg = *(void **)((char *)items[0] + 0x778);
     }
+    /* fallback: player whose transform is closest to the camera */
+    if (newIdx < 0 && sz > 0 && gGetMain && gGetTransform && gGetPos) {
+        void *exc = NULL;
+        void *cam = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetMain, NULL, NULL, &exc);
+        if (cam && !exc) {
+            void *camTr = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetTransform, cam, NULL, &exc);
+            if (camTr && !exc) {
+                void *rp = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetPos, camTr, NULL, &exc);
+                if (rp && !exc) {
+                    V3 cp = readV3(rp);
+                    float best = 1e30f;
+                    int bi = -1;
+                    for (int i = 0; i < sz && i < 64; i++) {
+                        void *p = items[i];
+                        if (!p || (gPlCls && *(void **)p != gPlCls)) continue;
+                        void *tr = *(void **)((char *)p + 0x488);
+                        if (!tr) continue;
+                        void *r2 = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetPos, tr, NULL, &exc);
+                        if (!r2 || exc) { exc = NULL; continue; }
+                        V3 pp = readV3(r2);
+                        float dx = pp.x - cp.x, dy = pp.y - cp.y, dz = pp.z - cp.z;
+                        float d = dx * dx + dy * dy + dz * dz;
+                        if (d < best) { best = d; bi = i; }
+                    }
+                    if (bi >= 0) {
+                        newIdx = bi;
+                        newTr  = *(void **)((char *)items[bi] + 0x488);
+                        newDmg = *(void **)((char *)items[bi] + 0x778);
+                    }
+                }
+            }
+        }
+    }
+    if (newIdx >= 0) {
+        gMeIdx = newIdx;
+        gMeTr = newTr;
+        gMeDmg = newDmg;
+        gMePlayer = items[newIdx];
+    }
+    /* else: keep last known values (don't null them) */
 
     for (int i = 0; i < sz && i < 64; i++) {
         gTeamOf[i] = 0;
@@ -447,8 +484,8 @@ static void refreshZombies(void) {
             void *zc = NULL;
             ((void (*)(void *, void *))fs)(gZcField, &zc);
             if (zc && *(void **)zc == gZcCls) {
-                addPrefabs(zc, 0x88);   /* waveZombiePrefabs (boss) */
-                addPrefabs(zc, 0xA0);   /* zombiePrefabs */
+                addPrefabs(zc, 0x88);
+                addPrefabs(zc, 0xA0);
             }
         }
     }
@@ -530,10 +567,8 @@ static void drawESP(void) {
     }
     if ((!items || sz <= 0) && !zmbMode) {
         if ((gTick % 30) == 0)
-            logLine([NSString stringWithFormat:@"esp none sz=%d zmb=%d go=%d nm=%s pf=%s|%s|%s|%s",
-                     sz, gZmbN, gGoTotal, gZmbSample,
-                     gPfN > 0 ? gPfNames[0] : "-", gPfN > 1 ? gPfNames[1] : "-",
-                     gPfN > 2 ? gPfNames[2] : "-", gPfN > 3 ? gPfNames[3] : "-"]);
+            logLine([NSString stringWithFormat:@"esp none sz=%d zmb=%d go=%d me=%d meTr=%p",
+                     sz, gZmbN, gGoTotal, gMeIdx, gMeTr]);
         return;
     }
 
@@ -773,16 +808,16 @@ static void drawESP(void) {
             void *e2 = NULL;
             ((void *(*)(void *, void *, void **, void **))gInvoke)(gRotate3, gMeTr, ar, &e2);
 
-            if (e2) gMeTr = NULL;
+            if (e2) gMeTr = NULL;   /* will re-resolve next refresh */
             if ((gTick % 30) == 0)
-                logLine([NSString stringWithFormat:@"aim z=%d pitch=%.1f yaw=%.1f d=%.0f step=%.1f e1=%p e2=%p",
-                         zmbMode, pitch, yaw, sqrtf(bestD), maxStep, e1, e2]);
+                logLine([NSString stringWithFormat:@"aim z=%d pitch=%.1f yaw=%.1f d=%.0f step=%.1f e1=%p e2=%p me=%d meTr=%p",
+                         zmbMode, pitch, yaw, sqrtf(bestD), maxStep, e1, e2, gMeIdx, gMeTr]);
         }
     }
 
     if ((gTick % 30) == 0)
-        logLine([NSString stringWithFormat:@"esp n=%d sz=%d me=%d en=%d dead=%d tgt=%d rad=%d zmb=%d col=%d go=%d nm=%s pf=%s|%s|%s|%s|%s",
-                 gBoxCount, scanN, gMeIdx, nEnemy, nDead, haveTarget, gRadarCount, gZmbN, nCol, gGoTotal, gZmbSample,
+        logLine([NSString stringWithFormat:@"esp n=%d sz=%d me=%d en=%d dead=%d tgt=%d rad=%d zmb=%d col=%d go=%d meTr=%p nm=%s pf=%s|%s|%s|%s|%s",
+                 gBoxCount, scanN, gMeIdx, nEnemy, nDead, haveTarget, gRadarCount, gZmbN, nCol, gGoTotal, gMeTr, gZmbSample,
                  gPfN > 0 ? gPfNames[0] : "-", gPfN > 1 ? gPfNames[1] : "-",
                  gPfN > 2 ? gPfNames[2] : "-", gPfN > 3 ? gPfNames[3] : "-",
                  gPfN > 4 ? gPfNames[4] : "-"]);
