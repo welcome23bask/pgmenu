@@ -21,8 +21,17 @@ static void logLine(NSString *s) {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSString *p = [docs stringByAppendingPathComponent:@"hook.log"];
     NSString *old = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil] ?: @"";
-    if (old.length > 8000) old = [old substringFromIndex:old.length - 8000];
+    if (old.length > 16000) old = [old substringFromIndex:old.length - 16000];
     [[old stringByAppendingFormat:@"%@\n", s] writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+static void logResp(NSData *d, NSURLResponse *r) {
+    NSInteger code = [(NSHTTPURLResponse *)r statusCode];
+    NSMutableString *hx = [NSMutableString string];
+    const uint8_t *p = d.bytes;
+    NSUInteger n = MIN((NSUInteger)600, d.length);
+    for (NSUInteger i = 0; i < n; i++) [hx appendFormat:@"%02x", p[i]];
+    logLine([NSString stringWithFormat:@"resp %ld len=%lu hex=%@", (long)code, (unsigned long)d.length, hx]);
 }
 
 @interface ESPView : UIView
@@ -121,11 +130,26 @@ static BOOL gAttestDone = NO;
 static void attestSwizzle(Class c, int tries) {
     Method m = class_getInstanceMethod(c, @selector(isSupported));
     if (m) method_setImplementation(m, imp_implementationWithBlock(^BOOL(id _self) { return NO; }));
-    Method cm = class_getClassMethod(c, @selector(isSupported));
-    if (cm) method_setImplementation(cm, imp_implementationWithBlock(^BOOL(id _self) { return NO; }));
+
+    Method mg = class_getInstanceMethod(c, @selector(generateKeyWithCompletionHandler:));
+    if (mg) {
+        IMP orig = method_getImplementation(mg);
+        method_setImplementation(mg, imp_implementationWithBlock(^(id _self, id ch) {
+            logLine(@"ATTEST generateKey CALLED");
+            ((void (*)(id, SEL, id))orig)(_self, @selector(generateKeyWithCompletionHandler:), ch);
+        }));
+    }
+    Method ma = class_getInstanceMethod(c, @selector(attestKey:clientDataHash:completionHandler:));
+    if (ma) {
+        IMP orig = method_getImplementation(ma);
+        method_setImplementation(ma, imp_implementationWithBlock(^(id _self, id keyId, id hash, id ch) {
+            logLine(@"ATTEST attestKey CALLED");
+            ((void (*)(id, SEL, id, id, id))orig)(_self, @selector(attestKey:clientDataHash:completionHandler:), keyId, hash, ch);
+        }));
+    }
     gAttestDone = YES;
-    logLine([NSString stringWithFormat:@"isSupported -> NO (tries=%d t=%.2f inst=%d cls=%d)",
-             tries, CFAbsoluteTimeGetCurrent(), m != NULL, cm != NULL]);
+    logLine([NSString stringWithFormat:@"isSupported -> NO (tries=%d t=%.2f inst=%d gen=%d att=%d)",
+             tries, CFAbsoluteTimeGetCurrent(), m != NULL, mg != NULL, ma != NULL]);
 }
 
 static void hookAttest(void) {
@@ -141,6 +165,107 @@ static void hookAttest(void) {
         }
         if (!gAttestDone) logLine(@"DCAppAttestService never appeared");
     });
+}
+
+#pragma mark - network log
+
+@interface PGDlg : NSProxy
+{
+    id _t;
+    NSMutableDictionary *_bufs;
+}
++ (instancetype)wrap:(id)t;
+@end
+@implementation PGDlg
++ (instancetype)wrap:(id)t {
+    PGDlg *w = [PGDlg alloc];
+    w->_t = t;
+    w->_bufs = [NSMutableDictionary dictionary];
+    return w;
+}
+- (BOOL)respondsToSelector:(SEL)s { return [_t respondsToSelector:s]; }
+- (id)methodSignatureForSelector:(SEL)s { return [_t methodSignatureForSelector:s]; }
+- (void)forwardInvocation:(NSInvocation *)inv { [inv invokeWithTarget:_t]; }
+
+- (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t didReceiveData:(NSData *)d {
+    if ([t.originalRequest.URL.path containsString:@"auth_v2"]) {
+        NSValue *k = [NSValue valueWithPointer:(__bridge void *)t];
+        NSMutableData *b = _bufs[k];
+        if (!b) { b = [NSMutableData data]; _bufs[k] = b; }
+        [b appendData:d];
+    }
+    if ([_t respondsToSelector:_cmd]) [_t URLSession:s dataTask:t didReceiveData:d];
+}
+
+- (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)e {
+    if ([t.originalRequest.URL.path containsString:@"auth_v2"]) {
+        NSValue *k = [NSValue valueWithPointer:(__bridge void *)t];
+        NSData *b = _bufs[k];
+        logResp(b, t.response);
+    }
+    if ([_t respondsToSelector:_cmd]) [_t URLSession:s task:t didCompleteWithError:e];
+}
+@end
+
+static void note(NSURLRequest *req, NSData *body, char path) {
+    if (!req) return;
+    if (![req.URL.path containsString:@"auth_v2"]) return;
+    NSData *b = body ?: req.HTTPBody;
+    NSMutableString *hex = [NSMutableString string];
+    const uint8_t *p = b.bytes;
+    NSUInteger n = MIN((NSUInteger)400, b.length);
+    for (NSUInteger i = 0; i < n; i++) [hex appendFormat:@"%02x", p[i]];
+    logLine([NSString stringWithFormat:@"req path=%c len=%lu hex=%@", path, (unsigned long)b.length, hex]);
+}
+
+static IMP o_ch, o_del, o_plain, o_up, o_upd, o_sess;
+
+static id h_ch(id self, SEL _cmd, NSURLRequest *req, void (^ch)(NSData *, NSURLResponse *, NSError *)) {
+    note(req, nil, 'c');
+    return ((id (*)(id, SEL, NSURLRequest *, void (^)(NSData *, NSURLResponse *, NSError *)))o_ch)(self, _cmd, req, ch);
+}
+static id h_del(id self, SEL _cmd, NSURLRequest *req, id del) {
+    note(req, nil, 'd');
+    return ((id (*)(id, SEL, NSURLRequest *, id))o_del)(self, _cmd, req, del);
+}
+static id h_plain(id self, SEL _cmd, NSURLRequest *req) {
+    note(req, nil, 'p');
+    return ((id (*)(id, SEL, NSURLRequest *))o_plain)(self, _cmd, req);
+}
+static id h_up(id self, SEL _cmd, NSURLRequest *req, NSData *data) {
+    note(req, data, 'u');
+    return ((id (*)(id, SEL, NSURLRequest *, NSData *))o_up)(self, _cmd, req, data);
+}
+static id h_upd(id self, SEL _cmd, NSURLRequest *req, NSData *data, id del) {
+    note(req, data, 'U');
+    return ((id (*)(id, SEL, NSURLRequest *, NSData *, id))o_upd)(self, _cmd, req, data, del);
+}
+static id h_sess(id self, SEL _cmd, NSURLSessionConfiguration *cfg, id del, NSOperationQueue *q) {
+    id d = del ? [PGDlg wrap:del] : del;
+    return ((id (*)(id, SEL, NSURLSessionConfiguration *, id, NSOperationQueue *))o_sess)(self, _cmd, cfg, d, q);
+}
+
+static void swizzle(Class c, SEL sel, IMP repl, IMP *store) {
+    Method m = class_getInstanceMethod(c, sel);
+    if (!m) { logLine([NSString stringWithFormat:@"missing %@", NSStringFromSelector(sel)]); return; }
+    *store = method_getImplementation(m);
+    method_setImplementation(m, repl);
+}
+static void swizzleClass(Class c, SEL sel, IMP repl, IMP *store) {
+    Method m = class_getClassMethod(c, sel);
+    if (!m) { logLine([NSString stringWithFormat:@"missing cls %@", NSStringFromSelector(sel)]); return; }
+    *store = method_getImplementation(m);
+    method_setImplementation(m, repl);
+}
+
+static void installNetHooks(void) {
+    swizzle(NSURLSession.class, @selector(dataTaskWithRequest:completionHandler:), (IMP)h_ch, &o_ch);
+    swizzle(NSURLSession.class, @selector(dataTaskWithRequest:delegate:), (IMP)h_del, &o_del);
+    swizzle(NSURLSession.class, @selector(dataTaskWithRequest:), (IMP)h_plain, &o_plain);
+    swizzle(NSURLSession.class, @selector(uploadTaskWithRequest:fromData:), (IMP)h_up, &o_up);
+    swizzle(NSURLSession.class, @selector(uploadTaskWithRequest:fromData:delegate:), (IMP)h_upd, &o_upd);
+    swizzleClass(NSURLSession.class, @selector(sessionWithConfiguration:delegate:delegateQueue:), (IMP)h_sess, &o_sess);
+    logLine(@"net hooks installed");
 }
 
 #pragma mark - il2cpp
@@ -965,6 +1090,7 @@ static void build(void) {
 
 __attribute__((constructor)) static void start(void) {
     hookAttest();
+    installNetHooks();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ build(); });
     [NSTimer scheduledTimerWithTimeInterval:1.0 / 30.0 repeats:YES block:^(NSTimer *t) { drawESP(); }];
