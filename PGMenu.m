@@ -340,6 +340,7 @@ static void refreshState(void **items, int32_t sz) {
     int newIdx = -1;
     void *newTr = NULL, *newDmg = NULL;
 
+    /* 1. Photon isMine */
     for (int i = 0; i < sz && i < 64; i++) {
         void *p = items[i];
         if (!p || (gPlCls && *(void **)p != gPlCls)) continue;
@@ -350,12 +351,37 @@ static void refreshState(void **items, int32_t sz) {
             break;
         }
     }
+    /* 2. campaign: single entry is us */
     if (newIdx < 0 && sz == 1 && items[0] && (!gPlCls || *(void **)items[0] == gPlCls)) {
         newIdx = 0;
         newTr  = *(void **)((char *)items[0] + 0x488);
         newDmg = *(void **)((char *)items[0] + 0x778);
     }
-    /* fallback: player whose transform is closest to the camera */
+    /* 3. camera transform's parent chain == player's myPlayerTransform */
+    if (newIdx < 0 && sz > 0 && gGetMain && gGetTransform && gTrParent) {
+        void *exc = NULL;
+        void *cam = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetMain, NULL, NULL, &exc);
+        if (cam && !exc) {
+            void *cur = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetTransform, cam, NULL, &exc);
+            for (int lvl = 0; lvl < 8 && cur && newIdx < 0; lvl++) {
+                for (int i = 0; i < sz && i < 64; i++) {
+                    void *p = items[i];
+                    if (!p || (gPlCls && *(void **)p != gPlCls)) continue;
+                    if (*(void **)((char *)p + 0x488) == cur) {
+                        newIdx = i;
+                        newTr  = cur;
+                        newDmg = *(void **)((char *)p + 0x778);
+                        break;
+                    }
+                }
+                if (newIdx >= 0) break;
+                void *ex2 = NULL;
+                cur = ((void *(*)(void *, void *, void **, void **))gInvoke)(gTrParent, cur, NULL, &ex2);
+                if (ex2) break;
+            }
+        }
+    }
+    /* 4. nearest transform to camera */
     if (newIdx < 0 && sz > 0 && gGetMain && gGetTransform && gGetPos) {
         void *exc = NULL;
         void *cam = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGetMain, NULL, NULL, &exc);
@@ -394,7 +420,6 @@ static void refreshState(void **items, int32_t sz) {
         gMeDmg = newDmg;
         gMePlayer = items[newIdx];
     }
-    /* else: keep last known values (don't null them) */
 
     for (int i = 0; i < sz && i < 64; i++) {
         gTeamOf[i] = 0;
@@ -808,7 +833,7 @@ static void drawESP(void) {
             void *e2 = NULL;
             ((void *(*)(void *, void *, void **, void **))gInvoke)(gRotate3, gMeTr, ar, &e2);
 
-            if (e2) gMeTr = NULL;   /* will re-resolve next refresh */
+            if (e2) gMeTr = NULL;
             if ((gTick % 30) == 0)
                 logLine([NSString stringWithFormat:@"aim z=%d pitch=%.1f yaw=%.1f d=%.0f step=%.1f e1=%p e2=%p me=%d meTr=%p",
                          zmbMode, pitch, yaw, sqrtf(bestD), maxStep, e1, e2, gMeIdx, gMeTr]);
