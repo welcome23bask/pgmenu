@@ -193,10 +193,11 @@ static void *getList(void) {
     return val;
 }
 
-static void *gCamCls, *gTrCls, *gV3Cls, *gPlCls, *gBoolCls, *gBoundsCls, *gDmgCls, *gTmCls;
+static void *gCamCls, *gTrCls, *gV3Cls, *gPlCls, *gBoolCls, *gBoundsCls, *gDmgCls, *gTmCls, *gColCls;
 static void *gGetMain, *gW2S, *gGetPos, *gInvoke, *gGetTransform, *gRotate3, *gInvPt, *gMGetText;
 static void *gPvCls, *gMIsMine, *gGetBounds, *gMIsEnemyTo, *gMIsDead;
 static void *gFindAll, *gClsType, *gTypeObj, *gGoCls, *gGoName, *gGoTr, *gZcCls, *gZcField, *gTrParent;
+static void *gGoGetComp, *gColTypeObj;
 static BOOL gMiscResolved;
 
 static BOOL resolveESP(void) {
@@ -226,7 +227,10 @@ static void resolveMisc(void) {
     gDmgCls    = findClass("", "PlayerDamageable");
     gTmCls     = findClass("UnityEngine", "TextMesh");
     gGoCls     = findClass("UnityEngine", "GameObject");
+    gColCls    = findClass("UnityEngine", "Collider");
     gZcCls     = findClass("", "ZombieCreator");
+    gClsType   = dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
+    gTypeObj   = dlsym(RTLD_DEFAULT, "il2cpp_type_get_object");
     if (gPvCls) gMIsMine = methodOn(gPvCls, "get_isMine", 0);
     if (gDmgCls) {
         gMIsEnemyTo = methodOn(gDmgCls, "IsEnemyTo", 1);
@@ -238,6 +242,11 @@ static void resolveMisc(void) {
     if (gGoCls) {
         gGoName = methodOn(gGoCls, "get_name", 0);
         gGoTr   = methodOn(gGoCls, "get_transform", 0);
+        gGoGetComp = methodOn(gGoCls, "GetComponentInChildren", 1);
+    }
+    if (gColCls && gClsType && gTypeObj) {
+        void *ty = ((void *(*)(void *))gClsType)(gColCls);
+        if (ty) gColTypeObj = ((void *(*)(void *))gTypeObj)(ty);
     }
     if (gZcCls) {
         void *ff = dlsym(RTLD_DEFAULT, "il2cpp_class_get_field_from_name");
@@ -245,10 +254,8 @@ static void resolveMisc(void) {
     }
     void *objCls = findClass("UnityEngine", "Object");
     if (objCls) gFindAll = methodOn(objCls, "FindObjectsOfType", 1);
-    gClsType = dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
-    gTypeObj = dlsym(RTLD_DEFAULT, "il2cpp_type_get_object");
-    logLine([NSString stringWithFormat:@"misc go=%p name=%p fa=%p zc=%p par=%p",
-             gGoCls, gGoName, gFindAll, gZcCls, gTrParent]);
+    logLine([NSString stringWithFormat:@"misc go=%p name=%p fa=%p zc=%p par=%p gic=%p col=%p",
+             gGoCls, gGoName, gFindAll, gZcCls, gTrParent, gGoGetComp, gColTypeObj]);
 }
 
 static V3 readV3(void *o) {
@@ -359,6 +366,7 @@ static void refreshState(void **items, int32_t sz) {
 
 /* Campaign zombies: prefab names from ZombieCreator.zombiePrefabs (0xA0); match roots only */
 static void *gZmbTr[64];
+static void *gZmbGo[64];
 static int gZmbN, gGoTotal, gZmbScanTick = -9999;
 static char gZmbSample[64];
 static char gPfNames[8][48];
@@ -437,12 +445,14 @@ static void refreshZombies(void) {
         void *e3 = NULL;
         void *tr = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGoTr, go, NULL, &e3);
         if (!tr || e3) continue;
-        if (gTrParent) {                     /* skip children (meshes etc.) */
+        if (gTrParent) {
             void *e4 = NULL;
             void *par = ((void *(*)(void *, void *, void **, void **))gInvoke)(gTrParent, tr, NULL, &e4);
             if (par && !e4) continue;
         }
-        gZmbTr[gZmbN++] = tr;
+        gZmbGo[gZmbN] = go;
+        gZmbTr[gZmbN] = tr;
+        gZmbN++;
         if (gZmbN == 1) snprintf(gZmbSample, sizeof(gZmbSample), "%s", nm);
     }
 }
@@ -523,7 +533,7 @@ static void drawESP(void) {
     CGPoint rc = CGPointMake(vb.size.width - 66, 66);
     const float R_RAD = 55.0f, R_RANGE = 40.0f;
 
-    int n = 0, nEnemy = 0, nDead = 0;
+    int n = 0, nEnemy = 0, nDead = 0, nCol = 0;
     float bestD = 1e12f;
     V3 bestPos = { 0, 0, 0 };
     BOOL haveTarget = NO;
@@ -532,8 +542,16 @@ static void drawESP(void) {
     for (int i = 0; i < scanN && (n < 32 || doAim); i++) {
         void *p = NULL;
         void *tr = NULL;
+        void *col = NULL;
         if (zmbMode) {
             tr = gZmbTr[i];
+            if (gZmbGo[i] && gGoGetComp && gColTypeObj) {
+                void *ac[1] = { gColTypeObj };
+                void *e5 = NULL;
+                col = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGoGetComp, gZmbGo[i], ac, &e5);
+                if (e5) col = NULL;
+                if (col) nCol++;
+            }
         } else {
             if (i == gMeIdx) continue;
             if (gTeamOf[i] == 1) continue;
@@ -542,6 +560,7 @@ static void drawESP(void) {
             p = items[i];
             if (!p || (gPlCls && *(void **)p != gPlCls)) continue;
             tr = *(void **)((char *)p + 0x488);
+            col = *(void **)((char *)p + 0x1B8);
         }
         if (!tr || (gTrCls && *(void **)tr != gTrCls)) continue;
 
@@ -550,7 +569,6 @@ static void drawESP(void) {
         BOOL haveScreen = NO;
         int src = 0;
         V3 c, e;
-        void *col = p ? *(void **)((char *)p + 0x1B8) : NULL;
         if (col && boundsOf(col, &c, &e)) {
             V3 tw = { c.x, c.y + e.y, c.z };
             V3 bw = { c.x, c.y - e.y, c.z };
@@ -579,7 +597,19 @@ static void drawESP(void) {
         V3 aimPos = { 0, 0, 0 };
         BOOL haveAim = NO;
         if (src == 3) {
-            if (zmbMode || gChest) {
+            if (zmbMode) {
+                aimPos = c;
+                aimPos.y = c.y + e.y * 0.35f;
+                haveAim = YES;
+                V3 cc = aimPos;
+                void *ac[1] = { &cc };
+                exc = NULL;
+                void *scp = ((void *(*)(void *, void *, void **, void **))gInvoke)(gW2S, cam, ac, &exc);
+                if (scp && !exc) {
+                    V3 cs = readV3(scp);
+                    if (cs.z > 0.001f) { sxAim = cs.x / sc; syAim = vb.size.height - cs.y / sc; }
+                }
+            } else if (gChest) {
                 aimPos = c;
                 haveAim = YES;
                 V3 cc = c;
@@ -721,8 +751,8 @@ static void drawESP(void) {
     }
 
     if ((gTick % 30) == 0)
-        logLine([NSString stringWithFormat:@"esp n=%d sz=%d me=%d en=%d dead=%d tgt=%d rad=%d zmb=%d go=%d nm=%s pf=%s|%s|%s|%s",
-                 gBoxCount, scanN, gMeIdx, nEnemy, nDead, haveTarget, gRadarCount, gZmbN, gGoTotal, gZmbSample,
+        logLine([NSString stringWithFormat:@"esp n=%d sz=%d me=%d en=%d dead=%d tgt=%d rad=%d zmb=%d col=%d go=%d nm=%s pf=%s|%s|%s|%s",
+                 gBoxCount, scanN, gMeIdx, nEnemy, nDead, haveTarget, gRadarCount, gZmbN, nCol, gGoTotal, gZmbSample,
                  gPfN > 0 ? gPfNames[0] : "-", gPfN > 1 ? gPfNames[1] : "-",
                  gPfN > 2 ? gPfNames[2] : "-", gPfN > 3 ? gPfNames[3] : "-"]);
     dispatch_async(dispatch_get_main_queue(), ^{ [gEspView setNeedsDisplay]; });
