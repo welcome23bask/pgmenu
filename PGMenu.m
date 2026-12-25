@@ -196,7 +196,7 @@ static void *getList(void) {
 static void *gCamCls, *gTrCls, *gV3Cls, *gPlCls, *gBoolCls, *gBoundsCls, *gDmgCls, *gTmCls;
 static void *gGetMain, *gW2S, *gGetPos, *gInvoke, *gGetTransform, *gRotate3, *gInvPt, *gMGetText;
 static void *gPvCls, *gMIsMine, *gGetBounds, *gMIsEnemyTo, *gMIsDead;
-static void *gFindAll, *gClsType, *gTypeObj, *gGoCls, *gGoName, *gGoTr, *gZcCls, *gZcField;
+static void *gFindAll, *gClsType, *gTypeObj, *gGoCls, *gGoName, *gGoTr, *gZcCls, *gZcField, *gTrParent;
 static BOOL gMiscResolved;
 
 static BOOL resolveESP(void) {
@@ -213,6 +213,7 @@ static BOOL resolveESP(void) {
     gGetPos  = ((void *(*)(void *, const char *, int))mf)(gTrCls, "get_position", 0);
     gRotate3 = methodOn(gTrCls, "Rotate", 3);
     gInvPt   = methodOn(gTrCls, "InverseTransformPoint", 1);
+    gTrParent = methodOn(gTrCls, "get_parent", 0);
     return (gGetMain && gW2S && gGetPos);
 }
 
@@ -246,8 +247,8 @@ static void resolveMisc(void) {
     if (objCls) gFindAll = methodOn(objCls, "FindObjectsOfType", 1);
     gClsType = dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
     gTypeObj = dlsym(RTLD_DEFAULT, "il2cpp_type_get_object");
-    logLine([NSString stringWithFormat:@"misc go=%p name=%p fa=%p zc=%p zcf=%p",
-             gGoCls, gGoName, gFindAll, gZcCls, gZcField]);
+    logLine([NSString stringWithFormat:@"misc go=%p name=%p fa=%p zc=%p par=%p",
+             gGoCls, gGoName, gFindAll, gZcCls, gTrParent]);
 }
 
 static V3 readV3(void *o) {
@@ -356,15 +357,15 @@ static void refreshState(void **items, int32_t sz) {
     }
 }
 
-/* Campaign zombies: prefab names from ZombieCreator.zombiePrefabs (0xA0), then scan GameObjects by name */
+/* Campaign zombies: prefab names from ZombieCreator.zombiePrefabs (0xA0); match roots only */
 static void *gZmbTr[64];
 static int gZmbN, gGoTotal, gZmbScanTick = -9999;
 static char gZmbSample[64];
-static char gPfNames[4][48];
+static char gPfNames[8][48];
 static int gPfN;
 
 static void refreshZombies(void) {
-    if (gTick - gZmbScanTick < 10 && gZmbN > 0) return;
+    if (gTick - gZmbScanTick < 8 && gZmbN > 0) return;
     gZmbScanTick = gTick;
     gZmbN = 0;
     gGoTotal = 0;
@@ -384,7 +385,7 @@ static void refreshZombies(void) {
                     void *pa = *(void **)((char *)pl + 0x10);
                     if (pn > 0 && pa && pn < 64) {
                         void **pit = (void **)((char *)pa + 0x20);
-                        for (int i = 0; i < pn && gPfN < 4; i++) {
+                        for (int i = 0; i < pn && gPfN < 8; i++) {
                             void *go = pit[i];
                             if (!go) continue;
                             void *e2 = NULL;
@@ -419,20 +420,28 @@ static void refreshZombies(void) {
         char nm[64];
         readStr(ns, nm, sizeof(nm));
         if (!nm[0]) continue;
+
         BOOL hit = NO;
-        for (char *q = nm; q[0] && q[1] && q[2]; q++) {
-            if ((q[0] == 'z' || q[0] == 'Z') && (q[1] == 'o' || q[1] == 'O') && (q[2] == 'm' || q[2] == 'M')) { hit = YES; break; }
-        }
-        if (!hit) {
+        if (gPfN > 0) {
             for (int k = 0; k < gPfN; k++) {
                 size_t L = strlen(gPfNames[k]);
                 if (L > 0 && strncmp(nm, gPfNames[k], L) == 0) { hit = YES; break; }
             }
+        } else {
+            for (char *q = nm; q[0] && q[1] && q[2]; q++) {
+                if ((q[0] == 'z' || q[0] == 'Z') && (q[1] == 'o' || q[1] == 'O') && (q[2] == 'm' || q[2] == 'M')) { hit = YES; break; }
+            }
         }
         if (!hit) continue;
+
         void *e3 = NULL;
         void *tr = ((void *(*)(void *, void *, void **, void **))gInvoke)(gGoTr, go, NULL, &e3);
         if (!tr || e3) continue;
+        if (gTrParent) {                     /* skip children (meshes etc.) */
+            void *e4 = NULL;
+            void *par = ((void *(*)(void *, void *, void **, void **))gInvoke)(gTrParent, tr, NULL, &e4);
+            if (par && !e4) continue;
+        }
         gZmbTr[gZmbN++] = tr;
         if (gZmbN == 1) snprintf(gZmbSample, sizeof(gZmbSample), "%s", nm);
     }
