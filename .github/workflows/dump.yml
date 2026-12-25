@@ -34,16 +34,16 @@ jobs:
           OUTDIR="$(dirname "$DLL")"
           dotnet "$DLL" "$BIN" "$META" "$OUTDIR" > log.txt 2>&1 || true
           echo "$OUTDIR" > outdir.txt
-      - name: bots
+      - name: zombiecreator
         run: |
           OUTDIR=$(cat outdir.txt)
           D="$OUTDIR/dump.cs"
-          echo "### PlayerBotInstance"
-          sed -n '214985,215229p' "$D"
-          echo "### BotHealth"
-          sed -n '109542,109601p' "$D"
-          echo "### PlayerBotEntity head"
-          sed -n '214678,214740p' "$D"
+          echo "### struct ZombieCreator.丟下丞丂丆专不丗上"
+          sed -n '283825,283845p' "$D"
+          echo "### ZombieCreator fields"
+          sed -n '284131,284200p' "$D"
+          echo "### other monster classes"
+          grep -n "class .*Monster\|class .*Enemy\|class .*Creep" "$D" | head -30 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
