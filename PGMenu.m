@@ -358,6 +358,7 @@ static BOOL authish(NSString *p) {
     return w;
 }
 - (BOOL)respondsToSelector:(SEL)s { return [_t respondsToSelector:s]; }
+- (BOOL)conformsToProtocol:(Protocol *)p { return [_t conformsToProtocol:p]; }
 - (id)methodSignatureForSelector:(SEL)s { return [_t methodSignatureForSelector:s]; }
 - (void)forwardInvocation:(NSInvocation *)inv { [inv invokeWithTarget:_t]; }
 
@@ -646,6 +647,7 @@ static BOOL unionBounds(void *go, V3 *c, V3 *e) {
 
 /* 0 = unknown, 1 = teammate, 2 = enemy */
 static int gTeamOf[64], gDeadOf[64], gMeIdx = -1, gListSz = -1, gRefTick = -9999;
+static int gMeHow = 0;
 static char gNames[64][48];
 static void *gMeTr, *gMeDmg, *gMePlayer;
 
@@ -655,6 +657,7 @@ static void refreshState(void **items, int32_t sz) {
     gRefTick = gTick;
 
     int newIdx = -1;
+    int how = 0;
     void *newTr = NULL, *newDmg = NULL;
 
     /* 1. Photon isMine */
@@ -663,6 +666,7 @@ static void refreshState(void **items, int32_t sz) {
         if (!p || (gPlCls && *(void **)p != gPlCls)) continue;
         if (isMineOf(p)) {
             newIdx = i;
+            how = 1;
             newTr  = *(void **)((char *)p + 0x488);
             newDmg = *(void **)((char *)p + 0x778);
             break;
@@ -671,6 +675,7 @@ static void refreshState(void **items, int32_t sz) {
     /* 2. campaign: single entry is us */
     if (newIdx < 0 && sz == 1 && items[0] && (!gPlCls || *(void **)items[0] == gPlCls)) {
         newIdx = 0;
+        how = 2;
         newTr  = *(void **)((char *)items[0] + 0x488);
         newDmg = *(void **)((char *)items[0] + 0x778);
     }
@@ -686,6 +691,7 @@ static void refreshState(void **items, int32_t sz) {
                     if (!p || (gPlCls && *(void **)p != gPlCls)) continue;
                     if (*(void **)((char *)p + 0x488) == cur) {
                         newIdx = i;
+                        how = 3;
                         newTr  = cur;
                         newDmg = *(void **)((char *)p + 0x778);
                         break;
@@ -724,6 +730,7 @@ static void refreshState(void **items, int32_t sz) {
                     }
                     if (bi >= 0) {
                         newIdx = bi;
+                        how = 4;
                         newTr  = *(void **)((char *)items[bi] + 0x488);
                         newDmg = *(void **)((char *)items[bi] + 0x778);
                     }
@@ -736,6 +743,7 @@ static void refreshState(void **items, int32_t sz) {
         gMeTr = newTr;
         gMeDmg = newDmg;
         gMePlayer = items[newIdx];
+        gMeHow = how;
     }
 
     for (int i = 0; i < sz && i < 64; i++) {
@@ -1150,10 +1158,20 @@ static void drawESP(void) {
             void *e2 = NULL;
             ((void *(*)(void *, void *, void **, void **))gInvoke)(gRotate3, gMeTr, ar, &e2);
 
+            float yaw2 = yaw, pitch2 = pitch;
+            exc = NULL;
+            void *lv2 = ((void *(*)(void *, void *, void **, void **))gInvoke)(gInvPt, camTr, a1, &exc);
+            if (lv2 && !exc) {
+                V3 v2 = readV3(lv2);
+                yaw2 = atan2f(v2.z, v2.x) * 57.29578f;
+                float d2 = sqrtf(v2.x * v2.x + v2.z * v2.z);
+                pitch2 = atan2f(v2.y, d2) * 57.29578f;
+            }
+
             if (e2) gMeTr = NULL;
             if ((gTick % 30) == 0)
-                logLine([NSString stringWithFormat:@"aim z=%d pitch=%.1f yaw=%.1f d=%.0f step=%.1f e1=%p e2=%p me=%d meTr=%p",
-                         zmbMode, pitch, yaw, sqrtf(bestD), maxStep, e1, e2, gMeIdx, gMeTr]);
+                logLine([NSString stringWithFormat:@"aim z=%d how=%d pitch=%.1f->%.1f yaw=%.1f->%.1f d=%.0f step=%.1f e1=%p e2=%p me=%d meTr=%p cam=%p",
+                         zmbMode, gMeHow, pitch, pitch2, yaw, yaw2, sqrtf(bestD), maxStep, e1, e2, gMeIdx, gMeTr, camTr]);
         }
     }
 
