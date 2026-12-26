@@ -83,7 +83,6 @@ static void decodeBody(NSData *d, char *out, int outsz) {
     snprintf(out, outsz, "%s", buf);
 }
 
-/* Values the server accepted in the official capture; id_seed stays the client's fresh one. */
 static const char *overrideValue(const char *key) {
     if (strcmp(key, "device_id") == 0)    return "9D66083C-576E-449C-A565-80604FD24211";
     if (strcmp(key, "hash") == 0)         return "9120219b-2580-44ac-b9d7-79c4c847de0d";
@@ -91,16 +90,37 @@ static const char *overrideValue(const char *key) {
     if (strcmp(key, "device_model") == 0) return "iPhone17,4";
     if (strcmp(key, "ram") == 0)          return "7653";
     if (strcmp(key, "cpu_cores") == 0)    return "6";
-    if (strcmp(key, "app_check_status") == 0) return "unavailable";
     return NULL;
 }
 
-static NSData *rewriteAuthBody(NSData *orig) {
+/* does the live body already carry a persisted hash/uniq_id (i.e. the game has an identity)? */
+static BOOL bodyHasIdentity(const uint8_t *b, NSUInteger n, int shift) {
+    NSUInteger pos = 0;
+    while (pos + 4 <= n) {
+        int kb = b[pos] | (b[pos + 1] << 8);
+        int vb = b[pos + 2] | (b[pos + 3] << 8);
+        NSUInteger p = pos + 4;
+        if (kb < 0 || vb < 0 || kb > 120 || vb > 1600 || p + (NSUInteger)kb + (NSUInteger)vb > n) return NO;
+        int kc = kb / 2, vc = vb / 2;
+        char key[64];
+        int kk = kc < 63 ? kc : 63;
+        for (int i = 0; i < kk; i++) key[i] = (char)((b[p + i * 2] + shift) & 0xFF);
+        key[kk] = 0;
+        if (strcmp(key, "hash") == 0 && vc >= 8) return YES;
+        if (strcmp(key, "uniq_id") == 0 && vc >= 4) return YES;
+        pos = p + (NSUInteger)kb + (NSUInteger)vb;
+    }
+    return NO;
+}
+
+static NSData *rewriteAuthBody(NSData *orig, int *outHasId) {
     const uint8_t *b = orig.bytes;
     NSUInteger n = orig.length;
     if (!b || n < 8) return nil;
     int shift = findShift(b, n);
     if (shift < 0) return nil;
+    BOOL hasId = bodyHasIdentity(b, n, shift);
+    if (outHasId) *outHasId = hasId ? 1 : 0;
     uint8_t p0 = (uint8_t)((b[4] + shift) & 0xFF);
     uint16_t raw0 = (uint16_t)(b[4] | (b[5] << 8));
     uint16_t k16 = (uint16_t)(p0 - raw0);
@@ -123,7 +143,9 @@ static NSData *rewriteAuthBody(NSData *orig) {
         val[vv] = 0;
         pos = p + (NSUInteger)kb + (NSUInteger)vb;
 
-        const char *ov = overrideValue(key);
+        const char *ov = NULL;
+        if (strcmp(key, "app_check_status") == 0) ov = "unavailable";
+        else if (!hasId) ov = overrideValue(key);
         if (ov) {
             int L = (int)strlen(ov);
             memcpy(val, ov, L);
@@ -150,12 +172,13 @@ static NSData *rewriteAuthBody(NSData *orig) {
 
 static NSData *fixData(NSData *body) {
     if (!body || body.length < 8) return body;
-    NSData *nb = rewriteAuthBody(body);
+    int hasId = 0;
+    NSData *nb = rewriteAuthBody(body, &hasId);
     if (!nb) return body;
     char dec[1500];
     decodeBody(nb, dec, sizeof(dec));
-    logLine([NSString stringWithFormat:@"REWRITE auth_v2 len=%lu -> %lu :: %s",
-             (unsigned long)body.length, (unsigned long)nb.length, dec]);
+    logLine([NSString stringWithFormat:@"REWRITE auth_v2 id=%d len=%lu -> %lu :: %s",
+             hasId, (unsigned long)body.length, (unsigned long)nb.length, dec]);
     return nb;
 }
 
@@ -315,6 +338,11 @@ static void hookAttest(void) {
 
 #pragma mark - network log
 
+static BOOL authish(NSString *p) {
+    return [p containsString:@"auth"] || [p containsString:@"seed"] ||
+           [p containsString:@"login"] || [p containsString:@"device"];
+}
+
 @interface PGDlg : NSProxy
 {
     id _t;
@@ -344,10 +372,13 @@ static void hookAttest(void) {
 }
 
 - (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)e {
-    if ([t.originalRequest.URL.path containsString:@"auth_v2"]) {
+    NSString *p = t.originalRequest.URL.path;
+    if ([p containsString:@"auth_v2"]) {
         NSValue *k = [NSValue valueWithPointer:(__bridge void *)t];
         NSData *b = _bufs[k];
         logResp(b, t.response);
+    } else if (authish(p ?: @"")) {
+        logLine([NSString stringWithFormat:@"resp %ld %@", (long)[(NSHTTPURLResponse *)t.response statusCode], p ?: @"-"]);
     }
     if ([_t respondsToSelector:_cmd]) [_t URLSession:s task:t didCompleteWithError:e];
 }
@@ -355,11 +386,17 @@ static void hookAttest(void) {
 
 static void note(NSURLRequest *req, NSData *body, char path) {
     if (!req) return;
-    if (![req.URL.path containsString:@"auth_v2"]) return;
+    NSString *p = req.URL.path ?: @"";
+    if (![p containsString:@"auth_v2"]) {
+        if (authish(p))
+            logLine([NSString stringWithFormat:@"req %c %@ len=%lu", path, p,
+                     (unsigned long)(body ?: req.HTTPBody).length]);
+        return;
+    }
     NSData *b = body ?: req.HTTPBody;
     char dec[1500];
     decodeBody(b, dec, sizeof(dec));
-    logLine([NSString stringWithFormat:@"req path=%c len=%lu :: %s", path, (unsigned long)b.length, dec]);
+    logLine([NSString stringWithFormat:@"req path=%c %@ len=%lu :: %s", path, p, (unsigned long)b.length, dec]);
 }
 
 static IMP o_ch, o_del, o_plain, o_up, o_upd, o_sess;
