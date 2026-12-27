@@ -93,7 +93,6 @@ static const char *overrideValue(const char *key) {
     return NULL;
 }
 
-/* does the live body already carry a persisted hash/uniq_id (i.e. the game has an identity)? */
 static BOOL bodyHasIdentity(const uint8_t *b, NSUInteger n, int shift) {
     NSUInteger pos = 0;
     while (pos + 4 <= n) {
@@ -1148,11 +1147,13 @@ static void drawESP(void) {
             if (dpit >  maxStep) dpit =  maxStep;
             if (dpit < -maxStep) dpit = -maxStep;
 
-            float px = dpit, py = 0.0f, pz = 0.0f;
+            /* yaw now goes on the camera transform, same as pitch */
+            float px = dpit, py = dyaw, pz = 0.0f;
             void *ap[3] = { &px, &py, &pz };
             void *e1 = NULL;
             ((void *(*)(void *, void *, void **, void **))gInvoke)(gRotate3, camTr, ap, &e1);
 
+            /* player transform too, so the model faces the aim */
             float rx = 0.0f, ry = dyaw, rz = 0.0f;
             void *ar[3] = { &rx, &ry, &rz };
             void *e2 = NULL;
@@ -1168,10 +1169,22 @@ static void drawESP(void) {
                 pitch2 = atan2f(v2.y, d2) * 57.29578f;
             }
 
+            void *par1 = NULL, *par2 = NULL;
+            if (gTrParent) {
+                void *pe = NULL;
+                par1 = ((void *(*)(void *, void *, void **, void **))gInvoke)(gTrParent, camTr, NULL, &pe);
+                if (pe) par1 = NULL;
+                if (par1) {
+                    pe = NULL;
+                    par2 = ((void *(*)(void *, void *, void **, void **))gInvoke)(gTrParent, par1, NULL, &pe);
+                    if (pe) par2 = NULL;
+                }
+            }
+
             if (e2) gMeTr = NULL;
             if ((gTick % 30) == 0)
-                logLine([NSString stringWithFormat:@"aim z=%d how=%d pitch=%.1f->%.1f yaw=%.1f->%.1f d=%.0f step=%.1f e1=%p e2=%p me=%d meTr=%p cam=%p",
-                         zmbMode, gMeHow, pitch, pitch2, yaw, yaw2, sqrtf(bestD), maxStep, e1, e2, gMeIdx, gMeTr, camTr]);
+                logLine([NSString stringWithFormat:@"aim z=%d how=%d pitch=%.1f->%.1f yaw=%.1f->%.1f d=%.0f step=%.1f e1=%p e2=%p me=%d meTr=%p cam=%p par=%p par2=%p",
+                         zmbMode, gMeHow, pitch, pitch2, yaw, yaw2, sqrtf(bestD), maxStep, e1, e2, gMeIdx, gMeTr, camTr, par1, par2]);
         }
     }
 
