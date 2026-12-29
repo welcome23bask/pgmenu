@@ -209,13 +209,6 @@ static void logResp(NSData *d, NSURLResponse *r) {
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     if (!ctx) return;
 
-    if (gAim || gAimz) {
-        CGFloat rad = r.size.height * (gFovPct / 100.0f);
-        CGContextSetLineWidth(ctx, 1.5);
-        CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:0.4].CGColor);
-        CGContextStrokeEllipseInRect(ctx, CGRectMake(r.size.width * 0.5f - rad, r.size.height * 0.5f - rad, rad * 2, rad * 2));
-    }
-
     CGContextSetLineWidth(ctx, 2.0);
     CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithRed:1.0 green:0.2 blue:0.2 alpha:1.0].CGColor);
     for (int i = 0; i < gBoxCount; i++) {
