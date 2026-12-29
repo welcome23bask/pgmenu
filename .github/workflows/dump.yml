@@ -37,16 +37,40 @@ jobs:
       - name: fields
         run: |
           OUTDIR=$(cat outdir.txt)
-          D="$OUTDIR/dump.cs"
-          echo "### Player_move_c"
-          L=$(grep -n "class Player_move_c" "$D" | head -1 | cut -d: -f1)
-          sed -n "${L},$((L+90))p" "$D"
-          echo "### PlayerDamageable"
-          L=$(grep -n "class PlayerDamageable" "$D" | head -1 | cut -d: -f1)
-          sed -n "${L},$((L+40))p" "$D"
-          echo "### ZombieCreator"
-          L=$(grep -n "class ZombieCreator" "$D" | head -1 | cut -d: -f1)
-          sed -n "${L},$((L+60))p" "$D"
-          echo "### list class"
-          L=$(grep -n "丐丑丟丐丘丏丄丏丙" "$D" | head -1 | cut -d: -f1)
-          sed -n "${L},$((L+30))p" "$D"
+          python3 - "$OUTDIR/dump.cs" <<'EOF'
+          import re, sys
+          lines = open(sys.argv[1], encoding="utf-8", errors="ignore").read().splitlines()
+
+          def block(start, limit=500):
+              out = []
+              for i in range(start, min(len(lines), start + limit)):
+                  out.append(lines[i])
+                  if lines[i].rstrip() == "}":
+                      break
+              return "\n".join(out)
+
+          def find_class(name):
+              pat = re.compile(r'class\s+' + re.escape(name) + r'\s*[:{]')
+              for i, l in enumerate(lines):
+                  if pat.search(l):
+                      return i
+              return -1
+
+          for name in ["Player_move_c", "PlayerDamageable", "ZombieCreator"]:
+              i = find_class(name)
+              print("### %s (line %d)" % (name, i))
+              if i >= 0:
+                  print(block(i))
+
+          print("### classes with List<Player_move_c>")
+          seen = set()
+          for i, l in enumerate(lines):
+              if "List<Player_move_c>" in l and "class " not in l:
+                  j = i
+                  while j >= 0 and "class " not in lines[j]:
+                      j -= 1
+                  if j >= 0 and j not in seen:
+                      seen.add(j)
+                      print("--- %s" % lines[j])
+                      print(block(j))
+          EOF
