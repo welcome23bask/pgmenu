@@ -490,10 +490,10 @@ static void *gListField;
 
 static void *getList(void) {
     if (!gListField) {
-        void *cls = findClass("", "丐丑丟丐丘丏丄丏丙");
+        void *cls = findClass("", "世丕丅七与一丅丑下");
         void *fld_from = dlsym(RTLD_DEFAULT, "il2cpp_class_get_field_from_name");
         if (!cls || !fld_from) return NULL;
-        gListField = ((void *(*)(void *, const char *))fld_from)(cls, "下不丏丞下三丗与业");
+        gListField = ((void *(*)(void *, const char *))fld_from)(cls, "丟丘丞丝丈丌丛丆丂");
         if (!gListField) return NULL;
     }
     void *fld_static = dlsym(RTLD_DEFAULT, "il2cpp_field_static_get_value");
@@ -560,7 +560,7 @@ static void resolveMisc(void) {
     }
     if (gZcCls) {
         void *ff = dlsym(RTLD_DEFAULT, "il2cpp_class_get_field_from_name");
-        if (ff) gZcField = ((void *(*)(void *, const char *))ff)(gZcCls, "与七不丂丑丟三丟专");
+        if (ff) gZcField = ((void *(*)(void *, const char *))ff)(gZcCls, "丞世丁丑丄上业丈丄");
     }
     void *objCls = findClass("UnityEngine", "Object");
     if (objCls) gFindAll = methodOn(objCls, "FindObjectsOfType", 1);
@@ -1140,7 +1140,7 @@ static void drawESP(void) {
             if (dpit >  maxStep) dpit =  maxStep;
             if (dpit < -maxStep) dpit = -maxStep;
 
-            /* camera only: pitch + yaw in one call (rotating the player too doubled the yaw) */
+            /* camera only: pitch + yaw in one call */
             float px = dpit, py = dyaw, pz = 0.0f;
             void *ap[3] = { &px, &py, &pz };
             void *e1 = NULL;
