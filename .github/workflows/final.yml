@@ -40,8 +40,6 @@ jobs:
               d = plistlib.load(f)
           d["UIFileSharingEnabled"] = True
           d["LSSupportsOpeningDocumentsInPlace"] = True
-          d["CFBundleVersion"] = "2125473"
-          d["CFBundleShortVersionString"] = "26.17.2"
           with open(p, "wb") as f:
               plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
 
