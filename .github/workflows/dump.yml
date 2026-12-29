@@ -34,21 +34,19 @@ jobs:
           OUTDIR="$(dirname "$DLL")"
           dotnet "$DLL" "$BIN" "$META" "$OUTDIR" > log.txt 2>&1 || true
           echo "$OUTDIR" > outdir.txt
-      - name: zombieanim
+      - name: fields
         run: |
           OUTDIR=$(cat outdir.txt)
           D="$OUTDIR/dump.cs"
-          echo "### who has PlayAnimationZombieRun"
-          grep -n "PlayAnimationZombieRun\|PlayZombieRun\|PlayZombieAttack" "$D" | head -20 || true
-          for L in 29461 111246; do
-            S=$(awk -v l=$L 'NR<=l && /^(public|internal) (sealed |abstract |static )?class/ {n=NR} END{print n}' "$D")
-            echo "### line $L -> class at $S"
-            sed -n "${S},$((S+35))p" "$D"
-          done
-          echo "### ZombieGameView"
-          sed -n '391249,391320p' "$D"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: dump-output
-          path: Il2CppDumper/Il2CppDumper/bin/Release/net6.0/*.cs
+          echo "### Player_move_c"
+          L=$(grep -n "class Player_move_c" "$D" | head -1 | cut -d: -f1)
+          sed -n "${L},$((L+90))p" "$D"
+          echo "### PlayerDamageable"
+          L=$(grep -n "class PlayerDamageable" "$D" | head -1 | cut -d: -f1)
+          sed -n "${L},$((L+40))p" "$D"
+          echo "### ZombieCreator"
+          L=$(grep -n "class ZombieCreator" "$D" | head -1 | cut -d: -f1)
+          sed -n "${L},$((L+60))p" "$D"
+          echo "### list class"
+          L=$(grep -n "丐丑丟丐丘丏丄丏丙" "$D" | head -1 | cut -d: -f1)
+          sed -n "${L},$((L+30))p" "$D"
